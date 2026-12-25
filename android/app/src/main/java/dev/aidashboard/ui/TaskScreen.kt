@@ -43,6 +43,8 @@ fun TaskScreen(
     onBack: () -> Unit,
     /** Возвращает false, если ссылка не относится к подключённому GitLab. */
     onOpenMr: (url: String) -> Boolean,
+    /** Состояние MR из GitLab; пусто, если GitLab не подключён. */
+    mrStatus: @Composable (MergeRequest) -> Unit,
 ) {
     Scaffold(
         topBar = {
@@ -56,11 +58,15 @@ fun TaskScreen(
             )
         },
     ) { padding ->
-        PollingList(viewModel, padding) { task -> taskContent(task, onOpenMr) }
+        PollingList(viewModel, padding) { task -> taskContent(task, onOpenMr, mrStatus) }
     }
 }
 
-private fun LazyListScope.taskContent(task: TaskDetail, onOpenMr: (String) -> Boolean) {
+private fun LazyListScope.taskContent(
+    task: TaskDetail,
+    onOpenMr: (String) -> Boolean,
+    mrStatus: @Composable (MergeRequest) -> Unit,
+) {
     item(key = "header") { Header(task) }
 
     val open = task.questions.filter { !it.answered }
@@ -92,7 +98,7 @@ private fun LazyListScope.taskContent(task: TaskDetail, onOpenMr: (String) -> Bo
     }
     if (task.mergeRequests.isNotEmpty()) {
         section("mrs", "Merge requests · ${task.mergeRequests.size}") {
-            task.mergeRequests.separated { MergeRequestBlock(it, onOpenMr) }
+            task.mergeRequests.separated { MergeRequestBlock(it, onOpenMr, mrStatus) }
         }
     }
     if (overview != null) {
@@ -140,11 +146,16 @@ private fun QuestionBlock(question: Question) {
 }
 
 @Composable
-private fun MergeRequestBlock(mr: MergeRequest, onOpenMr: (String) -> Boolean) {
+private fun MergeRequestBlock(
+    mr: MergeRequest,
+    onOpenMr: (String) -> Boolean,
+    mrStatus: @Composable (MergeRequest) -> Unit,
+) {
     val openInBrowser = rememberBrowser()
     Text(listOfNotNull(mr.repo.ifBlank { null }, mr.iid?.let { "!$it" }).joinToString(" "))
     mr.title?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     Muted("${mr.sourceBranch} → ${mr.targetBranch}")
+    mrStatus(mr)
     mr.error?.let { Text(it, color = Tone.Red.color(), style = MaterialTheme.typography.bodySmall) }
     // HTTP бывает только у локального GitLab, который доступен debug-сборке.
     mr.url?.takeIf { it.startsWith("https://") || BuildConfig.DEBUG && it.startsWith("http://") }?.let { url ->

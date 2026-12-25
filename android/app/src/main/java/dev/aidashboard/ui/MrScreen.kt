@@ -47,6 +47,8 @@ fun MrScreen(
     onBack: () -> Unit,
     onOpenCommit: (GlCommit) -> Unit,
     onOpenPipeline: (GlPipeline) -> Unit,
+    /** Задачи Harness, связанные с MR по этому адресу. */
+    linkedTasks: @Composable (url: String?) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(initialTab) }
@@ -111,7 +113,7 @@ fun MrScreen(
             },
         ) { padding ->
             when (tab) {
-                MrTab.Overview -> Overview(viewModel, state, padding)
+                MrTab.Overview -> Overview(viewModel, state, padding, linkedTasks)
                 MrTab.Changes ->
                     FileList(viewModel.diffs, padding, "Изменённых файлов нет", viewModel::refresh, onOpenFile)
                 MrTab.Discussions -> DiscussionList(
@@ -185,7 +187,12 @@ private data class CommentTarget(
 private const val MAX_THREADS = 500
 
 @Composable
-private fun Overview(viewModel: MrViewModel, state: LoadState<MrDetails>, padding: PaddingValues) {
+private fun Overview(
+    viewModel: MrViewModel,
+    state: LoadState<MrDetails>,
+    padding: PaddingValues,
+    linkedTasks: @Composable (url: String?) -> Unit,
+) {
     RefreshableList(
         loading = state.data == null && state.error == null,
         refreshing = state.refreshing,
@@ -196,6 +203,7 @@ private fun Overview(viewModel: MrViewModel, state: LoadState<MrDetails>, paddin
         state.data?.let { details ->
             item(key = "summary") { Summary(details) }
             item(key = "actions") { MrActions(viewModel, details) }
+            item(key = "tasks") { linkedTasks(details.mr.webUrl) }
             details.mr.description?.takeIf { it.isNotBlank() }?.let { text ->
                 item(key = "description") {
                     SelectionContainer { Text(text, style = MaterialTheme.typography.bodyMedium) }

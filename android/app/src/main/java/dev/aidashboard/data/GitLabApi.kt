@@ -20,14 +20,23 @@ class GitLabApi(private val client: OkHttpClient = httpClient) {
     suspend fun user(server: HttpUrl, token: String): GlUser =
         get(Session(server.toString(), "", token), GlUser.serializer(), "user")
 
-    suspend fun mergeRequests(session: Session, filter: MrFilter, page: Int): Page<GlMergeRequest> {
+    suspend fun mergeRequests(
+        session: Session,
+        filter: MrFilter,
+        page: Int,
+        perPage: Int = PER_PAGE,
+    ): Page<GlMergeRequest> {
         val scope = when (filter) {
             MrFilter.Review -> arrayOf("scope" to "all", "reviewer_username" to session.username)
             MrFilter.Assigned -> arrayOf("scope" to "assigned_to_me")
             MrFilter.Mine -> arrayOf("scope" to "created_by_me")
         }
-        return page(session, GlMergeRequest.serializer(), page, "merge_requests", query = OPENED + scope)
+        return page(session, GlMergeRequest.serializer(), page, "merge_requests", query = OPENED + scope, perPage = perPage)
     }
+
+    /** Все MR, ждущие ревью пользователя; второе значение — false, если список обрезан. */
+    suspend fun reviewQueue(session: Session): Pair<List<GlMergeRequest>, Boolean> =
+        all(MAX_REVIEW_PAGES) { mergeRequests(session, MrFilter.Review, it, MAX_PER_PAGE) }
 
     suspend fun projects(session: Session, page: Int): Page<GlProject> = page(
         session, GlProject.serializer(), page, "projects",
@@ -294,6 +303,7 @@ class GitLabApi(private val client: OkHttpClient = httpClient) {
         const val MAX_PER_PAGE = 100
         const val MAX_COUNT_PAGES = 5
         const val MAX_JOB_PAGES = 5
+        const val MAX_REVIEW_PAGES = 3
         const val MAX_LOG_BYTES = 2L * 1024 * 1024
         val OPENED = arrayOf("state" to "opened", "order_by" to "updated_at")
     }

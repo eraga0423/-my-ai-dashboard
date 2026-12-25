@@ -8,7 +8,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -19,7 +22,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
@@ -32,22 +39,27 @@ import dev.aidashboard.data.GitLabTarget
 import dev.aidashboard.data.GlCommit
 import dev.aidashboard.data.LinkResult
 import dev.aidashboard.data.GlPipeline
+import dev.aidashboard.data.MergeRequest
 import dev.aidashboard.data.MrTab
 import dev.aidashboard.data.ProjectTab
 import dev.aidashboard.data.RefTab
 import dev.aidashboard.data.Repository
 import dev.aidashboard.data.Session
 import dev.aidashboard.data.parseGitLabLink
+import dev.aidashboard.data.target
 import dev.aidashboard.ui.AppTheme
 import dev.aidashboard.ui.CommitScreen
 import dev.aidashboard.ui.CommitViewModel
 import dev.aidashboard.ui.ConnectViewModel
+import dev.aidashboard.ui.EventsScreen
 import dev.aidashboard.ui.GitLabConnectScreen
 import dev.aidashboard.ui.GitLabHomeScreen
 import dev.aidashboard.ui.GitLabHomeViewModel
 import dev.aidashboard.ui.JobScreen
 import dev.aidashboard.ui.JobViewModel
 import dev.aidashboard.ui.LinkProblemDialog
+import dev.aidashboard.ui.LiveMrStatus
+import dev.aidashboard.ui.LinkedTasks
 import dev.aidashboard.ui.LoginScreen
 import dev.aidashboard.ui.LoginViewModel
 import dev.aidashboard.ui.MrScreen
@@ -63,6 +75,7 @@ import dev.aidashboard.ui.RefScreen
 import dev.aidashboard.ui.RefViewModel
 import dev.aidashboard.ui.TaskScreen
 import dev.aidashboard.ui.TasksScreen
+import kotlinx.coroutines.delay
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
@@ -74,7 +87,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         link = if (savedInstanceState != null) savedInstanceState.getString(LINK) else linkFrom(intent)
         val app = application as App
-        setContent { AppTheme { AppRoot(app.repository, app.gitLab, link) { link = it } } }
+        setContent { AppTheme { AppRoot(app, link) { link = it } } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -104,15 +117,18 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AppRoot(repository: Repository, gitLab: GitLabRepository, link: String?, onLink: (String?) -> Unit) {
+private fun AppRoot(app: App, link: String?, onLink: (String?) -> Unit) {
+    val repository = app.repository
+    val gitLab = app.gitLab
     val nav = rememberNavController()
+    CheckEvents(app)
     NavHost(nav, startDestination = TASKS) {
         composable(TASKS) {
             HarnessGate(nav, repository) { session ->
                 TasksScreen(
                     viewModel = viewModel(key = session.key()) { PollingViewModel(load = repository::tasks) },
                     onOpen = { id -> nav.open("task/$id") },
-                    onLogout = repository::logout,
+                    onLogout = app::logout,
                     bottomBar = { BottomBar(nav, TASKS) },
                 )
             }
@@ -128,12 +144,65 @@ private fun AppRoot(repository: Repository, gitLab: GitLabRepository, link: Stri
                         val result = gitLab.session.value?.let { parseGitLabLink(url, it.server) }
                         (result as? LinkResult.Open)?.let { nav.open(it.target.route()) } != null
                     },
+                    mrStatus = { mr -> MrStatus(gitLab, mr) },
                 )
             }
         }
-        gitLabScreens(nav, gitLab, linkPending = link != null, onLink)
+        composable(EVENTS) {
+            val harnessSession by repository.session.collectAsStateWithLifecycle()
+            val gitLabSession by gitLab.session.collectAsStateWithLifecycle()
+            EventsScreen(
+                events = app.events,
+                harnessConnected = harnessSession != null,
+                gitLabConnected = gitLabSession != null,
+                onOpen = { event ->
+                    if (event.task != null) nav.open("task/${Uri.encode(event.task)}")
+                    if (event.project != null && event.iid != null) nav.openMr(event.project, event.iid)
+                },
+                bottomBar = { BottomBar(nav, EVENTS) },
+            )
+        }
+        gitLabScreens(nav, app, linkPending = link != null, onLink)
     }
     if (link != null) IncomingLink(nav, gitLab, link) { onLink(null) }
+}
+
+/** Проверяет изменения, пока приложение на экране; после входа или выхода — сразу. */
+@Composable
+private fun CheckEvents(app: App) {
+    val harnessSession by app.repository.session.collectAsStateWithLifecycle()
+    val gitLabSession by app.gitLab.session.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(harnessSession, gitLabSession, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                app.events.check()
+                delay(EVENTS_INTERVAL_MS)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MrStatus(gitLab: GitLabRepository, mr: MergeRequest) {
+    val session by gitLab.session.collectAsStateWithLifecycle()
+    val current = session ?: return
+    val target = mr.target(current.server) ?: return
+    val key = "mr:${current.key()}:${target.project}!${target.iid}"
+    LiveMrStatus(
+        viewModel(key = key) {
+            PollingViewModel(active = { it.state == "opened" }) { gitLab.read { mergeRequest(it, target.project, target.iid) } }
+        },
+    )
+}
+
+@Composable
+private fun MrTasks(repository: Repository, url: String?, onOpen: (String) -> Unit) {
+    val session by repository.session.collectAsStateWithLifecycle()
+    val current = session ?: return
+    // Связь меняется редко: список задач загружается один раз, а после ошибки запрашивается снова.
+    val tasks = viewModel(key = "tasks:${current.key()}") { PollingViewModel(active = { false }, load = repository::tasks) }
+    LinkedTasks(tasks, url, onOpen)
 }
 
 /** Открывает ссылку, полученную через «Поделиться» или вставленную вручную. */
@@ -173,13 +242,16 @@ private fun GitLabTarget.route(): String {
 
 private const val TASKS = "tasks"
 private const val GITLAB = "gitlab"
+private const val EVENTS = "events"
+private const val EVENTS_INTERVAL_MS = 60_000L
 
 private fun NavGraphBuilder.gitLabScreens(
     nav: NavController,
-    gitLab: GitLabRepository,
+    app: App,
     linkPending: Boolean,
     onLink: (String) -> Unit,
 ) {
+    val gitLab = app.gitLab
     composable(GITLAB) {
         GitLabGate(nav, gitLab, linkPending) { session ->
             GitLabHomeScreen(
@@ -188,7 +260,7 @@ private fun NavGraphBuilder.gitLabScreens(
                 onOpenMr = { nav.openMr("${it.projectId}", it.iid) },
                 onOpenProject = { nav.open("gitlab/project/${it.id}/${Uri.encode(it.path)}") },
                 onOpenLink = onLink,
-                onDisconnect = gitLab::disconnect,
+                onDisconnect = app::disconnectGitLab,
                 bottomBar = { BottomBar(nav, GITLAB) },
             )
         }
@@ -283,6 +355,7 @@ private fun NavGraphBuilder.gitLabScreens(
                 onBack = { nav.back(entry) },
                 onOpenCommit = { nav.openCommit(project, it) },
                 onOpenPipeline = { nav.openPipeline(entry, project, it) },
+                linkedTasks = { url -> MrTasks(app.repository, url) { nav.open("task/${Uri.encode(it)}") } },
             )
         }
     }
@@ -334,15 +407,22 @@ private fun HarnessGate(nav: NavController, repository: Repository, content: @Co
 
 @Composable
 private fun BottomBar(nav: NavController, current: String) {
+    val app = LocalContext.current.applicationContext as App
+    val events by app.events.state.collectAsStateWithLifecycle()
     NavigationBar {
         listOf(
             Triple(TASKS, "Задачи", Icons.AutoMirrored.Filled.List),
             Triple(GITLAB, "GitLab", Icons.Default.Share),
+            Triple(EVENTS, "События", Icons.Default.Notifications),
         ).forEach { (route, label, icon) ->
             NavigationBarItem(
                 selected = route == current,
                 onClick = { nav.switchTab(route) },
-                icon = { Icon(icon, contentDescription = null) },
+                icon = {
+                    BadgedBox(badge = { if (route == EVENTS && events.unread > 0) Badge { Text("${events.unread}") } }) {
+                        Icon(icon, contentDescription = null)
+                    }
+                },
                 label = { Text(label) },
             )
         }
