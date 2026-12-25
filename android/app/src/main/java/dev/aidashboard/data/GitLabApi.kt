@@ -6,7 +6,6 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -42,8 +41,29 @@ class GitLabApi(private val client: OkHttpClient = httpClient) {
     suspend fun projectMergeRequests(session: Session, project: String, page: Int): Page<GlMergeRequest> =
         page(session, GlMergeRequest.serializer(), page, "projects", project, "merge_requests", query = OPENED)
 
-    suspend fun projectCommits(session: Session, project: String, page: Int): Page<GlCommit> =
-        page(session, GlCommit.serializer(), page, "projects", project, "repository", "commits")
+    /** Без [ref] GitLab возвращает коммиты основной ветки. */
+    suspend fun projectCommits(session: Session, project: String, ref: String?, page: Int): Page<GlCommit> = page(
+        session, GlCommit.serializer(), page, "projects", project, "repository", "commits",
+        query = if (ref == null) emptyArray() else arrayOf("ref_name" to ref),
+    )
+
+    /**
+     * Находит ветку или тег в начале [path]: в ссылке за именем может идти путь к файлу, а само имя
+     * может содержать «/». Ветки `a` и `a/b` в Git не бывают одновременно, поэтому ответ однозначен.
+     */
+    suspend fun resolveRef(session: Session, project: String, path: String): String {
+        val parts = path.split('/')
+        for (size in 1..minOf(parts.size, MAX_REF_PARTS)) {
+            val ref = parts.take(size).joinToString("/")
+            try {
+                commit(session, project, ref)
+                return ref
+            } catch (e: ApiException) {
+                if (e.code != 404) throw e
+            }
+        }
+        throw ApiException(404, "Ветка или тег не найдены")
+    }
 
     suspend fun mergeRequest(session: Session, project: String, iid: Long): GlMergeRequest =
         get(session, GlMergeRequest.serializer(), "projects", project, "merge_requests", "$iid")
@@ -106,19 +126,7 @@ class GitLabApi(private val client: OkHttpClient = httpClient) {
 
     private companion object {
         const val PER_PAGE = 30
+        const val MAX_REF_PARTS = 8
         val OPENED = arrayOf("state" to "opened", "order_by" to "updated_at")
     }
-}
-
-data class MrRef(val project: String, val iid: Long)
-
-private val MR_PATH = Regex("""^/(.+?)/-/merge_requests/(\d+)(?:/.*)?$""")
-
-/** Разбирает ссылку на MR, если она ведёт на подключённый GitLab. */
-fun parseMrUrl(url: String?, server: String): MrRef? {
-    val parsed = url?.toHttpUrlOrNull() ?: return null
-    val base = server.toHttpUrlOrNull() ?: return null
-    if (parsed.scheme != base.scheme || parsed.host != base.host || parsed.port != base.port) return null
-    val (project, iid) = MR_PATH.find(parsed.encodedPath)?.destructured ?: return null
-    return iid.toLongOrNull()?.let { MrRef(project, it) }
 }

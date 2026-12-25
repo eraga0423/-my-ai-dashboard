@@ -1,5 +1,6 @@
 package dev.aidashboard
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -13,8 +14,11 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
@@ -24,10 +28,13 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import dev.aidashboard.data.GitLabRepository
+import dev.aidashboard.data.GitLabTarget
 import dev.aidashboard.data.GlCommit
+import dev.aidashboard.data.LinkResult
+import dev.aidashboard.data.MrTab
 import dev.aidashboard.data.Repository
 import dev.aidashboard.data.Session
-import dev.aidashboard.data.parseMrUrl
+import dev.aidashboard.data.parseGitLabLink
 import dev.aidashboard.ui.AppTheme
 import dev.aidashboard.ui.CommitScreen
 import dev.aidashboard.ui.CommitViewModel
@@ -35,6 +42,7 @@ import dev.aidashboard.ui.ConnectViewModel
 import dev.aidashboard.ui.GitLabConnectScreen
 import dev.aidashboard.ui.GitLabHomeScreen
 import dev.aidashboard.ui.GitLabHomeViewModel
+import dev.aidashboard.ui.LinkProblemDialog
 import dev.aidashboard.ui.LoginScreen
 import dev.aidashboard.ui.LoginViewModel
 import dev.aidashboard.ui.MrScreen
@@ -47,84 +55,151 @@ import dev.aidashboard.ui.TasksScreen
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
+    /** Текст со ссылкой, которую ещё не открыли: например, сначала нужно подключить GitLab. */
+    private var link by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        link = if (savedInstanceState != null) savedInstanceState.getString(LINK) else linkFrom(intent)
         val app = application as App
-        setContent { AppTheme { AppRoot(app.repository, app.gitLab) } }
+        setContent { AppTheme { AppRoot(app.repository, app.gitLab, link) { link = it } } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        linkFrom(intent)?.let { link = it }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(LINK, link)
+    }
+
+    private fun linkFrom(intent: Intent): String? {
+        // При запуске из списка недавних система повторяет старый Intent.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
+        return when (intent.action) {
+            Intent.ACTION_SEND -> intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        }?.take(MAX_LINK_TEXT)
+    }
+
+    private companion object {
+        const val LINK = "link"
+        const val MAX_LINK_TEXT = 4_000
     }
 }
 
 @Composable
-private fun AppRoot(repository: Repository, gitLab: GitLabRepository) {
-    val session by repository.session.collectAsStateWithLifecycle()
-    if (session == null) {
-        LoginScreen(viewModel { LoginViewModel(repository) })
-        return
-    }
-    // Вместе с навигацией при выходе уничтожаются и загруженные данные экранов.
+private fun AppRoot(repository: Repository, gitLab: GitLabRepository, link: String?, onLink: (String?) -> Unit) {
     val nav = rememberNavController()
     NavHost(nav, startDestination = TASKS) {
         composable(TASKS) {
-            TasksScreen(
-                viewModel = viewModel { PollingViewModel(repository::tasks) },
-                onOpen = { id -> nav.open("task/$id") },
-                onLogout = repository::logout,
-                bottomBar = { BottomBar(nav, TASKS) },
-            )
+            HarnessGate(nav, repository) { session ->
+                TasksScreen(
+                    viewModel = viewModel(key = session.key()) { PollingViewModel(repository::tasks) },
+                    onOpen = { id -> nav.open("task/$id") },
+                    onLogout = repository::logout,
+                    bottomBar = { BottomBar(nav, TASKS) },
+                )
+            }
         }
         composable("task/{id}") { entry ->
             val id = entry.argument("id")
-            TaskScreen(
-                viewModel = viewModel { PollingViewModel { repository.task(id) } },
-                taskId = id,
-                onBack = { nav.back(entry) },
-                onOpenMr = { url ->
-                    val ref = gitLab.session.value?.let { parseMrUrl(url, it.server) }
-                    ref?.let { nav.openMr(it.project, it.iid) }
-                    ref != null
-                },
-            )
+            HarnessGate(nav, repository) { session ->
+                TaskScreen(
+                    viewModel = viewModel(key = session.key()) { PollingViewModel { repository.task(id) } },
+                    taskId = id,
+                    onBack = { nav.back(entry) },
+                    onOpenMr = { url ->
+                        val result = gitLab.session.value?.let { parseGitLabLink(url, it.server) }
+                        (result as? LinkResult.Open)?.let { nav.open(it.target.route()) } != null
+                    },
+                )
+            }
         }
-        gitLabScreens(nav, gitLab)
+        gitLabScreens(nav, gitLab, linkPending = link != null, onLink)
+    }
+    if (link != null) IncomingLink(nav, gitLab, link) { onLink(null) }
+}
+
+/** Открывает ссылку, полученную через «Поделиться» или вставленную вручную. */
+@Composable
+private fun IncomingLink(nav: NavController, gitLab: GitLabRepository, link: String, onHandled: () -> Unit) {
+    val session by gitLab.session.collectAsStateWithLifecycle()
+    val server = session?.server ?: gitLab.lastServer.ifEmpty { "https://gitlab.com/" }
+    val result = remember(link, server) { parseGitLabLink(link, server) }
+    if (result !is LinkResult.Open) {
+        LinkProblemDialog(result, onHandled)
+        return
+    }
+    LaunchedEffect(result, session == null) {
+        // «Назад» с открытого по ссылке экрана ведёт в GitLab, а не на вход в Harness.
+        if (session == null || nav.currentDestination?.route == TASKS) nav.switchTab(GITLAB)
+        if (session != null) {
+            // Без launchSingleTop: иначе MR поверх другого MR показал бы данные прежнего.
+            nav.navigate(result.target.route())
+            onHandled()
+        }
+    }
+}
+
+private fun GitLabTarget.route(): String {
+    val id = Uri.encode(project)
+    return when (this) {
+        is GitLabTarget.Project -> "gitlab/project/$id/$id"
+        is GitLabTarget.Ref -> "gitlab/project/$id/$id?ref=${Uri.encode(path)}"
+        is GitLabTarget.MergeRequest -> "gitlab/mr/$id/$iid?tab=${tab.name}"
+        is GitLabTarget.Commit -> "gitlab/commit/$id/$sha"
     }
 }
 
 private const val TASKS = "tasks"
 private const val GITLAB = "gitlab"
 
-private fun NavGraphBuilder.gitLabScreens(nav: NavController, gitLab: GitLabRepository) {
+private fun NavGraphBuilder.gitLabScreens(
+    nav: NavController,
+    gitLab: GitLabRepository,
+    linkPending: Boolean,
+    onLink: (String) -> Unit,
+) {
     composable(GITLAB) {
-        GitLabGate(nav, gitLab) { session ->
+        GitLabGate(nav, gitLab, linkPending) { session ->
             GitLabHomeScreen(
                 viewModel = viewModel(key = session.key()) { GitLabHomeViewModel(gitLab) },
                 username = session.username,
                 onOpenMr = { nav.openMr("${it.projectId}", it.iid) },
                 onOpenProject = { nav.open("gitlab/project/${it.id}/${Uri.encode(it.path)}") },
+                onOpenLink = onLink,
                 onDisconnect = gitLab::disconnect,
                 bottomBar = { BottomBar(nav, GITLAB) },
             )
         }
     }
-    composable("gitlab/project/{project}/{title}") { entry ->
+    composable("gitlab/project/{project}/{title}?ref={ref}") { entry ->
         val project = entry.argument("project")
-        GitLabGate(nav, gitLab) { session ->
+        val ref = entry.argument("ref").ifEmpty { null }
+        GitLabGate(nav, gitLab, linkPending) { session ->
             ProjectScreen(
-                viewModel = viewModel(key = session.key()) { ProjectViewModel(gitLab, project) },
+                viewModel = viewModel(key = session.key()) { ProjectViewModel(gitLab, project, ref) },
                 title = entry.argument("title"),
+                showCommits = ref != null,
                 onBack = { nav.back(entry) },
                 onOpenMr = { nav.openMr(project, it.iid) },
                 onOpenCommit = { nav.openCommit(project, it) },
             )
         }
     }
-    composable("gitlab/mr/{project}/{iid}") { entry ->
+    composable("gitlab/mr/{project}/{iid}?tab={tab}") { entry ->
         val project = entry.argument("project")
         val iid = entry.argument("iid").toLong()
-        GitLabGate(nav, gitLab) { session ->
+        GitLabGate(nav, gitLab, linkPending) { session ->
             MrScreen(
                 viewModel = viewModel(key = session.key()) { MrViewModel(gitLab, project, iid) },
                 iid = iid,
+                initialTab = MrTab.entries.find { it.name == entry.argument("tab") } ?: MrTab.Overview,
                 onBack = { nav.back(entry) },
                 onOpenCommit = { nav.openCommit(project, it) },
             )
@@ -132,7 +207,7 @@ private fun NavGraphBuilder.gitLabScreens(nav: NavController, gitLab: GitLabRepo
     }
     composable("gitlab/commit/{project}/{sha}") { entry ->
         val sha = entry.argument("sha")
-        GitLabGate(nav, gitLab) { session ->
+        GitLabGate(nav, gitLab, linkPending) { session ->
             CommitScreen(
                 viewModel = viewModel(key = session.key()) { CommitViewModel(gitLab, entry.argument("project"), sha) },
                 title = sha.take(8),
@@ -144,7 +219,12 @@ private fun NavGraphBuilder.gitLabScreens(nav: NavController, gitLab: GitLabRepo
 
 /** Без действующего токена вместо любого экрана GitLab показывается подключение. */
 @Composable
-private fun GitLabGate(nav: NavController, gitLab: GitLabRepository, content: @Composable (Session) -> Unit) {
+private fun GitLabGate(
+    nav: NavController,
+    gitLab: GitLabRepository,
+    linkPending: Boolean,
+    content: @Composable (Session) -> Unit,
+) {
     val session by gitLab.session.collectAsStateWithLifecycle()
     val current = session
     if (current != null) {
@@ -152,7 +232,20 @@ private fun GitLabGate(nav: NavController, gitLab: GitLabRepository, content: @C
     } else {
         // Отдельная модель на каждое отключение, чтобы показать его причину.
         val key = remember { UUID.randomUUID().toString() }
-        GitLabConnectScreen(viewModel(key = key) { ConnectViewModel(gitLab) }) { BottomBar(nav, GITLAB) }
+        GitLabConnectScreen(viewModel(key = key) { ConnectViewModel(gitLab) }, linkPending) { BottomBar(nav, GITLAB) }
+    }
+}
+
+/** Вход в Harness не нужен для GitLab, поэтому закрывает только экраны задач. */
+@Composable
+private fun HarnessGate(nav: NavController, repository: Repository, content: @Composable (Session) -> Unit) {
+    val session by repository.session.collectAsStateWithLifecycle()
+    val current = session
+    if (current != null) {
+        content(current)
+    } else {
+        val key = remember { UUID.randomUUID().toString() }
+        LoginScreen(viewModel(key = key) { LoginViewModel(repository) }) { BottomBar(nav, TASKS) }
     }
 }
 
@@ -165,13 +258,7 @@ private fun BottomBar(nav: NavController, current: String) {
         ).forEach { (route, label, icon) ->
             NavigationBarItem(
                 selected = route == current,
-                onClick = {
-                    nav.navigate(route) {
-                        popUpTo(TASKS) { saveState = true }
-                        launchSingleTop = true
-                        restoreState = true
-                    }
-                },
+                onClick = { nav.switchTab(route) },
                 icon = { Icon(icon, contentDescription = null) },
                 label = { Text(label) },
             )
@@ -179,7 +266,7 @@ private fun BottomBar(nav: NavController, current: String) {
     }
 }
 
-/** Данные экранов не должны переходить к другому аккаунту GitLab. */
+/** Данные экранов не должны переходить к другому аккаунту. */
 private fun Session.key() = "${hashCode()}"
 
 private fun NavBackStackEntry.argument(name: String) = arguments?.getString(name).orEmpty()
@@ -187,6 +274,12 @@ private fun NavBackStackEntry.argument(name: String) = arguments?.getString(name
 /** Повторное нажатие во время анимации не должно закрыть ещё и предыдущий экран. */
 private fun NavController.back(from: NavBackStackEntry) {
     if (currentBackStackEntry == from) popBackStack()
+}
+
+private fun NavController.switchTab(route: String) = navigate(route) {
+    popUpTo(TASKS) { saveState = true }
+    launchSingleTop = true
+    restoreState = true
 }
 
 private fun NavController.open(route: String) = navigate(route) { launchSingleTop = true }

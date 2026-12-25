@@ -17,7 +17,7 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
 fun errorText(e: IOException): String = when (e) {
-    is ApiException -> if (e.code == 404) "Не найдено на сервере" else "Ошибка сервера: ${e.message}"
+    is ApiException -> if (e.code == 404) "Не найдено или нет доступа" else "Ошибка сервера: ${e.message}"
     is UnknownHostException -> "Сервер не найден. Проверьте адрес и интернет."
     is SocketTimeoutException -> "Сервер не ответил вовремя"
     is SSLException -> "Не удалось установить защищённое соединение"

@@ -1,6 +1,10 @@
 package dev.aidashboard.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,7 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -168,17 +172,23 @@ fun Muted(text: String, modifier: Modifier = Modifier) {
 /** Открывает ссылку в браузере; без браузера на устройстве ничего не делает. */
 @Composable
 fun rememberBrowser(): (String) -> Unit {
-    val uriHandler = LocalUriHandler.current
-    return remember(uriHandler) {
+    val context = LocalContext.current
+    return remember(context) {
         { url ->
+            // Приложение само умеет открывать ссылки gitlab.com, поэтому адресуем именно браузеру.
+            val browser = Intent(Intent.ACTION_VIEW, Uri.fromParts("https", "", null)).addCategory(Intent.CATEGORY_BROWSABLE)
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply { selector = browser }
             try {
-                uriHandler.openUri(url)
+                context.startActivity(intent)
             } catch (_: ActivityNotFoundException) {
-            } catch (_: IllegalArgumentException) {
             }
         }
     }
 }
+
+fun clipboardText(context: Context): String? =
+    context.getSystemService(ClipboardManager::class.java).primaryClip
+        ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
 
 @Composable
 private fun ErrorRow(message: String, onRetry: () -> Unit) {

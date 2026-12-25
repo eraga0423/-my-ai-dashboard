@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
@@ -19,53 +20,65 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aidashboard.data.GlCommit
+import dev.aidashboard.data.MrTab
+
+private val MR_TABS = listOf(MrTab.Overview to "Обзор", MrTab.Changes to "Изменения", MrTab.Commits to "Коммиты")
 
 @Composable
-fun MrScreen(viewModel: MrViewModel, iid: Long, onBack: () -> Unit, onOpenCommit: (GlCommit) -> Unit) {
+fun MrScreen(
+    viewModel: MrViewModel,
+    iid: Long,
+    initialTab: MrTab,
+    onBack: () -> Unit,
+    onOpenCommit: (GlCommit) -> Unit,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    var tab by rememberSaveable { mutableStateOf(0) }
-    val expanded = remember { SnapshotStateMap<String, Boolean>() }
+    var tab by rememberSaveable { mutableStateOf(initialTab) }
     val openInBrowser = rememberBrowser()
-    Scaffold(
-        topBar = {
-            Column {
-                BackTopBar("MR !$iid", onBack) {
-                    state.data?.mr?.webUrl?.takeIf { it.startsWith("https://") }?.let { url ->
-                        TextButton(onClick = { openInBrowser(url) }) { Text("В браузере") }
+    val webUrl = state.data?.mr?.webUrl?.takeIf { it.startsWith("https://") }
+    DiffHost(viewModel.diffs, webUrl?.let { "$it/diffs" }) { onOpenFile ->
+        Scaffold(
+            topBar = {
+                Column {
+                    BackTopBar("MR !$iid", onBack) {
+                        webUrl?.let { url -> TextButton(onClick = { openInBrowser(url) }) { Text("В браузере") } }
                     }
+                    Chips(MR_TABS.map { it.second }, MR_TABS.indexOfFirst { it.first == tab }) { tab = MR_TABS[it].first }
                 }
-                Chips(listOf("Обзор", "Изменения", "Коммиты"), tab) { tab = it }
-            }
-        },
-    ) { padding ->
-        when (tab) {
-            0 -> RefreshableList(
-                loading = state.data == null && state.error == null,
-                refreshing = state.refreshing,
-                error = state.error,
-                onRefresh = viewModel::refresh,
-                padding = padding,
-            ) {
-                state.data?.let { details ->
-                    item(key = "summary") { Summary(details) }
-                    item(key = "approval") { ApprovalBlock(viewModel, details) }
-                    details.mr.description?.takeIf { it.isNotBlank() }?.let { text ->
-                        item(key = "description") {
-                            SelectionContainer { Text(text, style = MaterialTheme.typography.bodyMedium) }
-                        }
-                    }
+            },
+        ) { padding ->
+            when (tab) {
+                MrTab.Overview -> Overview(viewModel, state, padding)
+                MrTab.Changes ->
+                    FileList(viewModel.diffs, padding, "Изменённых файлов нет", viewModel::refresh, onOpenFile)
+                MrTab.Commits -> PagedList(viewModel.commits, padding, "Коммитов нет", viewModel::refresh) {
+                    commitItems(it, onOpenCommit)
                 }
             }
-            1 -> PagedList(viewModel.diffs, padding, "Изменённых файлов нет", viewModel::refresh) {
-                diffItems(it, expanded)
-            }
-            else -> PagedList(viewModel.commits, padding, "Коммитов нет", viewModel::refresh) {
-                commitItems(it, onOpenCommit)
+        }
+    }
+}
+
+@Composable
+private fun Overview(viewModel: MrViewModel, state: LoadState<MrDetails>, padding: PaddingValues) {
+    RefreshableList(
+        loading = state.data == null && state.error == null,
+        refreshing = state.refreshing,
+        error = state.error,
+        onRefresh = viewModel::refresh,
+        padding = padding,
+    ) {
+        state.data?.let { details ->
+            item(key = "summary") { Summary(details) }
+            item(key = "approval") { ApprovalBlock(viewModel, details) }
+            details.mr.description?.takeIf { it.isNotBlank() }?.let { text ->
+                item(key = "description") {
+                    SelectionContainer { Text(text, style = MaterialTheme.typography.bodyMedium) }
+                }
             }
         }
     }

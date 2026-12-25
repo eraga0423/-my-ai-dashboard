@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
@@ -15,7 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,7 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
-fun LoginScreen(viewModel: LoginViewModel) {
+fun LoginScreen(viewModel: LoginViewModel, bottomBar: @Composable () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var server by rememberSaveable { mutableStateOf(viewModel.initialServer) }
     var username by rememberSaveable { mutableStateOf(viewModel.initialUsername) }
@@ -44,10 +43,11 @@ fun LoginScreen(viewModel: LoginViewModel) {
     val canSubmit = !state.busy && server.isNotBlank() && username.isNotBlank() && password.isNotEmpty()
     val submit = { if (canSubmit) viewModel.login(server, username, password) }
 
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Scaffold(bottomBar = bottomBar) { padding ->
         Column(
             Modifier
-                .safeDrawingPadding()
+                .fillMaxSize()
+                .padding(padding)
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(24.dp),

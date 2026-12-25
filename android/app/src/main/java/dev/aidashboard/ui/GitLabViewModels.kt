@@ -70,12 +70,19 @@ class GitLabHomeViewModel(repository: GitLabRepository) : ViewModel() {
     val projects = PagedLoader(viewModelScope, { it.id }) { page -> repository.read { projects(it, page) } }
 }
 
-class ProjectViewModel(repository: GitLabRepository, project: String) : ViewModel() {
+/** [refPath] — ветка или тег из ссылки; null означает основную ветку. */
+class ProjectViewModel(repository: GitLabRepository, project: String, refPath: String?) : ViewModel() {
+    private val _ref = MutableStateFlow<String?>(null)
+    val ref: StateFlow<String?> = _ref
+
     val mergeRequests = PagedLoader(viewModelScope, GlMergeRequest::id) { page ->
         repository.read { projectMergeRequests(it, project, page) }
     }
     val commits = PagedLoader(viewModelScope, GlCommit::id) { page ->
-        repository.read { projectCommits(it, project, page) }
+        repository.read { session ->
+            if (refPath != null && _ref.value == null) _ref.value = resolveRef(session, project, refPath)
+            projectCommits(session, project, _ref.value, page)
+        }
     }
 }
 

@@ -82,19 +82,29 @@ data class ApproveRequest(val sha: String)
 
 enum class LineKind { Hunk, Added, Removed, Context, Note }
 
-data class DiffLine(val kind: LineKind, val number: Int?, val text: String)
+/** [old] и [new] — номера строки в старой и новой версии файла. */
+data class DiffLine(val kind: LineKind, val old: Int?, val new: Int?, val text: String)
+
+enum class FileStatus(val letter: String, val label: String) {
+    Added("A", "новый"),
+    Modified("M", "изменён"),
+    Deleted("D", "удалён"),
+    Renamed("R", "переименован"),
+}
 
 data class FileDiff(
+    val oldPath: String,
     val path: String,
-    val status: String?,
+    val status: FileStatus,
     val lines: List<DiffLine>,
     val added: Int,
     val removed: Int,
+    /** Почему вместо изменений показано пояснение, например «двоичный файл». */
+    val unavailable: String? = null,
 )
 
 private val HUNK = Regex("""^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@""")
 
-/** Номер строки — в новой версии файла, для удалённых строк — в старой. */
 fun parseDiff(diff: String): List<DiffLine> {
     var old = 0
     var new = 0
@@ -104,39 +114,55 @@ fun parseDiff(diff: String): List<DiffLine> {
             hunk != null -> {
                 old = hunk.groupValues[1].toInt()
                 new = hunk.groupValues[2].toInt()
-                DiffLine(LineKind.Hunk, null, line)
+                DiffLine(LineKind.Hunk, null, null, line)
             }
-            line.startsWith("+") -> DiffLine(LineKind.Added, new++, line.drop(1))
-            line.startsWith("-") -> DiffLine(LineKind.Removed, old++, line.drop(1))
-            line.startsWith("\\") -> DiffLine(LineKind.Note, null, line.drop(1).trim())
-            else -> {
-                old++
-                DiffLine(LineKind.Context, new++, line.drop(1))
-            }
+            line.startsWith("+") -> DiffLine(LineKind.Added, null, new++, line.drop(1))
+            line.startsWith("-") -> DiffLine(LineKind.Removed, old++, null, line.drop(1))
+            line.startsWith("\\") -> DiffLine(LineKind.Note, null, null, line.drop(1).trim())
+            else -> DiffLine(LineKind.Context, old++, new++, line.drop(1))
         }
     }
 }
 
-fun GlDiff.toFileDiff(): FileDiff {
-    val parsed = parseDiff(diff)
-    val lines = parsed.ifEmpty {
-        val note = when {
-            tooLarge || collapsed -> "Изменения слишком большие, GitLab их не отдал. Откройте MR в браузере."
-            renamedFile -> "Файл переименован без изменений"
-            else -> "Нет текстовых изменений: пустой или двоичный файл либо смена прав"
-        }
-        listOf(DiffLine(LineKind.Note, null, note))
+/** Заменяет неизменённые строки пометкой с их количеством. */
+fun foldContext(lines: List<DiffLine>): List<DiffLine> = buildList {
+    var hidden = 0
+    fun flush() {
+        if (hidden > 0) add(DiffLine(LineKind.Note, null, null, "⋯ без изменений: $hidden"))
+        hidden = 0
     }
+    lines.forEach { line ->
+        if (line.kind == LineKind.Context) {
+            hidden++
+        } else {
+            flush()
+            add(line)
+        }
+    }
+    flush()
+}
+
+fun GlDiff.toFileDiff(): FileDiff {
+    val binary = diff.startsWith("Binary files ")
+    val parsed = if (binary) emptyList() else parseDiff(diff)
     return FileDiff(
-        path = if (renamedFile && oldPath != newPath) "$oldPath → $newPath" else newPath,
+        oldPath = oldPath,
+        path = newPath,
         status = when {
-            newFile -> "новый"
-            deletedFile -> "удалён"
-            renamedFile -> "переименован"
-            else -> null
+            newFile -> FileStatus.Added
+            deletedFile -> FileStatus.Deleted
+            renamedFile -> FileStatus.Renamed
+            else -> FileStatus.Modified
         },
-        lines = lines,
+        lines = parsed,
         added = parsed.count { it.kind == LineKind.Added },
         removed = parsed.count { it.kind == LineKind.Removed },
+        unavailable = when {
+            parsed.isNotEmpty() -> null
+            tooLarge || collapsed -> "Изменения слишком большие, GitLab их не отдал"
+            binary -> "Двоичный файл: построчных изменений нет"
+            renamedFile -> "Файл переименован, содержимое не изменилось"
+            else -> "GitLab не показал изменений: файл пустой, двоичный или изменились только права"
+        },
     )
 }
