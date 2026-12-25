@@ -13,9 +13,9 @@ import javax.crypto.spec.GCMParameterSpec
 
 data class Session(val server: String, val username: String, val token: String)
 
-/** Хранит сессию. Токен зашифрован ключом из Android Keystore, пароль не сохраняется. */
-class SessionStore(context: Context) {
-    private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
+/** Хранит сессию. Токен зашифрован ключом из Android Keystore. */
+class SessionStore(context: Context, name: String) {
+    private val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
 
     val lastServer: String get() = prefs.getString(SERVER, null).orEmpty()
     val lastUsername: String get() = prefs.getString(USERNAME, null).orEmpty()

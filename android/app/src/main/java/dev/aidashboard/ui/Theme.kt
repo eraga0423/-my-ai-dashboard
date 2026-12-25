@@ -10,6 +10,8 @@ import androidx.compose.ui.graphics.Color
 private val Dark = darkColorScheme(
     primary = Color(0xFF7DB0FF),
     onPrimary = Color(0xFF06224D),
+    secondaryContainer = Color(0xFF1E3A6B),
+    onSecondaryContainer = Color(0xFFDCE8FF),
     background = Color(0xFF0F172A),
     onBackground = Color(0xFFE2E8F0),
     surface = Color(0xFF0F172A),
@@ -24,6 +26,8 @@ private val Dark = darkColorScheme(
 private val Light = lightColorScheme(
     primary = Color(0xFF1D4ED8),
     onPrimary = Color.White,
+    secondaryContainer = Color(0xFFDCE8FF),
+    onSecondaryContainer = Color(0xFF0B2A6B),
     background = Color(0xFFF5F7FB),
     onBackground = Color(0xFF0F172A),
     surface = Color(0xFFF5F7FB),

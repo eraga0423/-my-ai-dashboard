@@ -1,5 +1,6 @@
 package dev.aidashboard.ui
 
+import android.content.ActivityNotFoundException
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,8 +22,10 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -58,8 +61,7 @@ fun TestsLine(tests: TestsSummary) {
     )
 }
 
-/** Список с автообновлением, обновлением жестом и сообщением об ошибке поверх прежних данных. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Список с автообновлением, пока экран виден. */
 @Composable
 fun <T : Any> PollingList(
     viewModel: PollingViewModel<T>,
@@ -71,15 +73,68 @@ fun <T : Any> PollingList(
     LaunchedEffect(viewModel, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.poll() }
     }
-
-    PullToRefreshBox(
-        isRefreshing = state.refreshing,
+    RefreshableList(
+        loading = state.data == null && state.error == null,
+        refreshing = state.refreshing,
+        error = state.error,
         onRefresh = viewModel::refresh,
+        padding = padding,
+    ) { state.data?.let { content(it) } }
+}
+
+/** Постранично загружаемый список. */
+@Composable
+fun <T> PagedList(
+    loader: PagedLoader<T>,
+    padding: PaddingValues,
+    empty: String,
+    onRefresh: () -> Unit = loader::refresh,
+    header: LazyListScope.() -> Unit = {},
+    content: LazyListScope.(List<T>) -> Unit,
+) {
+    val state by loader.state.collectAsStateWithLifecycle()
+    LaunchedEffect(loader) { loader.start() }
+    RefreshableList(
+        loading = state.loading && !state.loaded,
+        refreshing = state.refreshing,
+        error = state.error,
+        onRefresh = onRefresh,
+        padding = padding,
+    ) {
+        header()
+        content(state.items)
+        if (state.loaded && state.items.isEmpty()) {
+            item(key = "empty") { Text(empty, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        if (state.next != null) {
+            item(key = "more") {
+                TextButton(onClick = loader::more, enabled = !state.loading, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (state.loading) "Загрузка…" else "Показать ещё")
+                }
+            }
+        }
+    }
+}
+
+/** Обновление жестом и сообщение об ошибке поверх прежних данных. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RefreshableList(
+    loading: Boolean,
+    refreshing: Boolean,
+    error: String?,
+    onRefresh: () -> Unit,
+    padding: PaddingValues,
+    content: LazyListScope.() -> Unit,
+) {
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = onRefresh,
         modifier = Modifier
             .fillMaxSize()
             .padding(top = padding.calculateTopPadding()),
     ) {
-        if (state.data == null && state.error == null) {
+        if (loading) {
             Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
         }
         LazyColumn(
@@ -92,10 +147,35 @@ fun <T : Any> PollingList(
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            state.error?.let { message ->
-                item(key = "error") { ErrorRow(message, viewModel::refresh) }
+            if (error != null) {
+                item(key = "error") { ErrorRow(error, onRefresh) }
             }
-            state.data?.let { content(it) }
+            content()
+        }
+    }
+}
+
+@Composable
+fun Muted(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier,
+    )
+}
+
+/** Открывает ссылку в браузере; без браузера на устройстве ничего не делает. */
+@Composable
+fun rememberBrowser(): (String) -> Unit {
+    val uriHandler = LocalUriHandler.current
+    return remember(uriHandler) {
+        { url ->
+            try {
+                uriHandler.openUri(url)
+            } catch (_: ActivityNotFoundException) {
+            } catch (_: IllegalArgumentException) {
+            }
         }
     }
 }

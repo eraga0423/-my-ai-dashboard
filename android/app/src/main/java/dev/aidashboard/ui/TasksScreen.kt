@@ -28,8 +28,10 @@ fun TasksScreen(
     viewModel: PollingViewModel<TasksResponse>,
     onOpen: (String) -> Unit,
     onLogout: () -> Unit,
+    bottomBar: @Composable () -> Unit,
 ) {
     Scaffold(
+        bottomBar = bottomBar,
         topBar = {
             TopAppBar(
                 title = { Text("Задачи") },

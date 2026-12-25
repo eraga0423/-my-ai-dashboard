@@ -1,6 +1,5 @@
 package dev.aidashboard.ui
 
-import android.content.ActivityNotFoundException
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -23,10 +22,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.aidashboard.BuildConfig
 import dev.aidashboard.data.MergeRequest
 import dev.aidashboard.data.Question
 import dev.aidashboard.data.TaskDetail
@@ -38,7 +37,13 @@ private const val MAX_TIMELINE = 10
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TaskScreen(viewModel: PollingViewModel<TaskDetail>, taskId: String, onBack: () -> Unit) {
+fun TaskScreen(
+    viewModel: PollingViewModel<TaskDetail>,
+    taskId: String,
+    onBack: () -> Unit,
+    /** Возвращает false, если ссылка не относится к подключённому GitLab. */
+    onOpenMr: (url: String) -> Boolean,
+) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -51,11 +56,11 @@ fun TaskScreen(viewModel: PollingViewModel<TaskDetail>, taskId: String, onBack: 
             )
         },
     ) { padding ->
-        PollingList(viewModel, padding) { task -> taskContent(task) }
+        PollingList(viewModel, padding) { task -> taskContent(task, onOpenMr) }
     }
 }
 
-private fun LazyListScope.taskContent(task: TaskDetail) {
+private fun LazyListScope.taskContent(task: TaskDetail, onOpenMr: (String) -> Boolean) {
     item(key = "header") { Header(task) }
 
     val open = task.questions.filter { !it.answered }
@@ -87,7 +92,7 @@ private fun LazyListScope.taskContent(task: TaskDetail) {
     }
     if (task.mergeRequests.isNotEmpty()) {
         section("mrs", "Merge requests · ${task.mergeRequests.size}") {
-            task.mergeRequests.separated { MergeRequestBlock(it) }
+            task.mergeRequests.separated { MergeRequestBlock(it, onOpenMr) }
         }
     }
     if (overview != null) {
@@ -135,22 +140,15 @@ private fun QuestionBlock(question: Question) {
 }
 
 @Composable
-private fun MergeRequestBlock(mr: MergeRequest) {
-    val uriHandler = LocalUriHandler.current
+private fun MergeRequestBlock(mr: MergeRequest, onOpenMr: (String) -> Boolean) {
+    val openInBrowser = rememberBrowser()
     Text(listOfNotNull(mr.repo.ifBlank { null }, mr.iid?.let { "!$it" }).joinToString(" "))
     mr.title?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     Muted("${mr.sourceBranch} → ${mr.targetBranch}")
     mr.error?.let { Text(it, color = Tone.Red.color(), style = MaterialTheme.typography.bodySmall) }
-    mr.url?.takeIf { it.startsWith("https://") }?.let { url ->
-        TextButton(onClick = {
-            try {
-                uriHandler.openUri(url)
-            } catch (_: ActivityNotFoundException) {
-                // На устройстве нет браузера: открывать ссылку нечем.
-            } catch (_: IllegalArgumentException) {
-                // Так же сообщает об отсутствии браузера сам UriHandler.
-            }
-        }) { Text("Открыть в GitLab") }
+    // HTTP бывает только у локального GitLab, который доступен debug-сборке.
+    mr.url?.takeIf { it.startsWith("https://") || BuildConfig.DEBUG && it.startsWith("http://") }?.let { url ->
+        TextButton(onClick = { if (!onOpenMr(url)) openInBrowser(url) }) { Text("Открыть MR") }
     }
 }
 
@@ -162,11 +160,6 @@ private fun TimelineBlock(entry: TimelineEntry) {
     entry.summary?.takeIf { it.isNotBlank() }?.let {
         Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
     }
-}
-
-@Composable
-private fun Muted(text: String) {
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 private fun LazyListScope.bullets(key: String, title: String, lines: List<String>) {
