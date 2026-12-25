@@ -14,6 +14,8 @@ data class GlProject(
     @SerialName("last_activity_at") val lastActivityAt: String? = null,
     @SerialName("default_branch") val defaultBranch: String? = null,
     @SerialName("web_url") val webUrl: String? = null,
+    /** never, always, default_on или default_off. */
+    @SerialName("squash_option") val squashOption: String? = null,
 )
 
 @Serializable
@@ -51,7 +53,17 @@ data class GlMergeRequest(
     val references: GlReferences? = null,
     @SerialName("detailed_merge_status") val mergeStatus: String? = null,
     @SerialName("head_pipeline") val pipeline: GlPipeline? = null,
+    @SerialName("diff_refs") val diffRefs: GlDiffRefs? = null,
+    val squash: Boolean = false,
+    @SerialName("force_remove_source_branch") val removeSourceBranch: Boolean = false,
+    /** Автор или другой участник уже попросил слить MR после проверок. */
+    @SerialName("merge_when_pipeline_succeeds") val autoMerge: Boolean = false,
+    val user: GlMrUser? = null,
 )
+
+/** Права текущего пользователя в MR. */
+@Serializable
+data class GlMrUser(@SerialName("can_merge") val canMerge: Boolean = false)
 
 @Serializable
 data class GlReferences(val full: String = "")
@@ -105,8 +117,40 @@ data class CommitCount(val value: Int, val capped: Boolean = false) {
     override fun toString() = if (capped) "$value+" else "$value"
 }
 
+/** Необязательные поля со значением null в запрос не попадают. */
 @Serializable
 data class ApproveRequest(val sha: String)
+
+@Serializable
+data class NewMergeRequest(
+    @SerialName("source_branch") val source: String,
+    @SerialName("target_branch") val target: String,
+    val title: String,
+    val description: String,
+    @SerialName("remove_source_branch") val removeSourceBranch: Boolean,
+)
+
+@Serializable
+data class UpdateMergeRequest(@SerialName("state_event") val stateEvent: String? = null, val title: String? = null)
+
+@Serializable
+data class MergeRequestBody(
+    val sha: String,
+    val squash: Boolean,
+    @SerialName("should_remove_source_branch") val removeSourceBranch: Boolean,
+    @SerialName("auto_merge") val autoMerge: Boolean?,
+    /** Прежнее имя auto_merge: старый GitLab незнакомый параметр пропустит и сольёт MR сразу. */
+    @SerialName("merge_when_pipeline_succeeds") val whenPipelineSucceeds: Boolean?,
+)
+
+@Serializable
+data class NoteRequest(val body: String, val position: GlPosition? = null)
+
+@Serializable
+data class ResolveRequest(val resolved: Boolean)
+
+@Serializable
+data class PipelineRequest(val ref: String)
 
 enum class LineKind { Hunk, Added, Removed, Context, Note }
 

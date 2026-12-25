@@ -2,9 +2,11 @@ package dev.aidashboard.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -44,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -53,8 +56,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -68,30 +76,63 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aidashboard.data.DiffLine
 import dev.aidashboard.data.FileDiff
 import dev.aidashboard.data.FileStatus
+import dev.aidashboard.data.GlDiscussion
 import dev.aidashboard.data.Language
+import dev.aidashboard.data.LineKey
 import dev.aidashboard.data.LineKind
 import dev.aidashboard.data.TokenKind
 import dev.aidashboard.data.foldContext
 import dev.aidashboard.data.languageOf
 import kotlinx.coroutines.launch
 
+/** Обсуждения строк. [onComment] вызывается долгим нажатием на строку файла. */
+class DiffComments(
+    val threads: Map<LineKey, List<GlDiscussion>>,
+    val onComment: (FileDiff, DiffLine) -> Unit,
+    val card: @Composable (GlDiscussion) -> Unit,
+)
+
+/** Изменения без обсуждений; открытый файл хранится здесь же. */
+@Composable
+fun DiffHost(loader: PagedLoader<FileDiff>, webUrl: String?, list: @Composable (onOpen: (FileDiff) -> Unit) -> Unit) {
+    var openPath by rememberSaveable { mutableStateOf<String?>(null) }
+    DiffHost(loader, webUrl, openPath, { openPath = it }, null, list)
+}
+
 /**
  * Показывает [list], а поверх него — открытый файл. Позиции списка и каждого файла
  * сохраняются при возврате и повороте экрана.
  */
 @Composable
-fun DiffHost(loader: PagedLoader<FileDiff>, webUrl: String?, list: @Composable (onOpen: (FileDiff) -> Unit) -> Unit) {
+fun DiffHost(
+    loader: PagedLoader<FileDiff>,
+    webUrl: String?,
+    openPath: String?,
+    onOpenPath: (String?) -> Unit,
+    comments: DiffComments?,
+    list: @Composable (onOpen: (FileDiff) -> Unit) -> Unit,
+) {
     val state by loader.state.collectAsStateWithLifecycle()
-    var openPath by rememberSaveable { mutableStateOf<String?>(null) }
     val holder = rememberSaveableStateHolder()
     val context = LocalContext.current
     val prefs = remember { DiffPrefs(context) }
     val index = state.items.indexOfFirst { it.path == openPath }
     if (index < 0) {
-        holder.SaveableStateProvider("list") { list { openPath = it.path } }
+        if (openPath != null) {
+            // Файл может быть на ещё не загруженной странице списка.
+            LaunchedEffect(openPath, state) {
+                when {
+                    state.loading || state.error != null -> Unit
+                    !state.loaded -> loader.start()
+                    state.next != null -> loader.more()
+                    else -> onOpenPath(null)
+                }
+            }
+        }
+        holder.SaveableStateProvider("list") { list { onOpenPath(it.path) } }
         return
     }
-    BackHandler { openPath = null }
+    BackHandler { onOpenPath(null) }
     LaunchedEffect(index, state.items.size) { if (index == state.items.lastIndex) loader.more() }
     val file = state.items[index]
     holder.SaveableStateProvider("file:${file.path}") {
@@ -100,9 +141,10 @@ fun DiffHost(loader: PagedLoader<FileDiff>, webUrl: String?, list: @Composable (
             position = "${index + 1} из ${state.items.size}${if (state.next != null) "+" else ""}",
             prefs = prefs,
             webUrl = webUrl,
-            onBack = { openPath = null },
-            onPrevious = state.items.getOrNull(index - 1)?.let { { openPath = it.path } },
-            onNext = state.items.getOrNull(index + 1)?.let { { openPath = it.path } },
+            comments = comments,
+            onBack = { onOpenPath(null) },
+            onPrevious = state.items.getOrNull(index - 1)?.let { { onOpenPath(it.path) } },
+            onNext = state.items.getOrNull(index + 1)?.let { { onOpenPath(it.path) } },
         )
     }
 }
@@ -178,6 +220,7 @@ private fun FileScreen(
     position: String,
     prefs: DiffPrefs,
     webUrl: String?,
+    comments: DiffComments?,
     onBack: () -> Unit,
     onPrevious: (() -> Unit)?,
     onNext: (() -> Unit)?,
@@ -213,6 +256,9 @@ private fun FileScreen(
                         Muted(file.path)
                     }
                     if (file.unavailable == null) Counters(file.added, file.removed)
+                }
+                if (comments != null && file.unavailable == null) {
+                    Muted("Удерживайте строку, чтобы написать к ней комментарий", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
                 }
                 HorizontalDivider()
             }
@@ -263,8 +309,23 @@ private fun FileScreen(
                     .width(content)
                     .fillMaxHeight(),
             ) {
+                val scrolled = { if (prefs.wrap) 0 else scroll.value }
                 items(lines) { line ->
-                    DiffRow(line, language, digits, style, prefs.wrap) { if (prefs.wrap) 0 else scroll.value }
+                    val code = line.kind != LineKind.Hunk && line.kind != LineKind.Note
+                    val onComment = comments?.takeIf { code }?.let { { it.onComment(file, line) } }
+                    val threads = comments?.takeIf { code }?.threads?.get(LineKey(file.path, line.old, line.new)).orEmpty()
+                    Column {
+                        DiffRow(line, language, digits, style, prefs.wrap, onComment, scrolled)
+                        // Карточки занимают ширину экрана, а не самой длинной строки.
+                        threads.forEach { thread ->
+                            Box(
+                                Modifier
+                                    .graphicsLayer { translationX = scrolled().toFloat() }
+                                    .width(screen)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) { comments?.card?.invoke(thread) }
+                        }
+                    }
                 }
             }
         }
@@ -352,6 +413,7 @@ private fun DiffRow(
     digits: Int,
     style: TextStyle,
     wrap: Boolean,
+    onComment: (() -> Unit)?,
     scrolled: () -> Int,
 ) {
     val tone = when (line.kind) {
@@ -366,7 +428,8 @@ private fun DiffRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .background(background),
+            .background(background)
+            .then(if (onComment != null) Modifier.commentable(onComment) else Modifier),
     ) {
         val service = line.kind == LineKind.Hunk || line.kind == LineKind.Note
         val sign = when (line.kind) {
@@ -393,6 +456,29 @@ private fun DiffRow(
             modifier = Modifier.weight(1f),
         )
     }
+}
+
+/**
+ * Без clickable: он расширил бы зону каждой строки до 48 dp, соседние строки перекрылись бы,
+ * и программы чтения с экрана перестали бы их видеть.
+ */
+@Composable
+private fun Modifier.commentable(onComment: () -> Unit): Modifier {
+    val haptics = LocalHapticFeedback.current
+    val current by rememberUpdatedState(onComment)
+    return this
+        .semantics(mergeDescendants = true) {
+            onLongClick("Написать комментарий") {
+                current()
+                true
+            }
+        }
+        .pointerInput(Unit) {
+            detectTapGestures(onLongPress = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                current()
+            })
+        }
 }
 
 private fun Int?.padded(digits: Int) = (this?.toString() ?: "").padStart(digits)

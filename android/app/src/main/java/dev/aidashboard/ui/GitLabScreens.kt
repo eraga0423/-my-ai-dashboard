@@ -26,6 +26,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -220,6 +221,7 @@ fun ProjectScreen(
     onOpenTag: (GlTag) -> Unit,
     onOpenCommit: (GlCommit) -> Unit,
     onOpenPipeline: (GlPipeline) -> Unit,
+    onCreateMr: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(initialTab) }
     Scaffold(
@@ -233,7 +235,11 @@ fun ProjectScreen(
         },
     ) { padding ->
         when (tab) {
-            ProjectTab.MergeRequests -> MrList(viewModel.mergeRequests, padding, onOpenMr)
+            ProjectTab.MergeRequests -> MrList(viewModel.mergeRequests, padding, onOpenMr) {
+                item(key = "new-mr") {
+                    OutlinedButton(onClick = onCreateMr, modifier = Modifier.fillMaxWidth()) { Text("Создать MR") }
+                }
+            }
             ProjectTab.Branches -> BranchList(viewModel.branches, padding, onOpenBranch)
             ProjectTab.Commits -> PagedList(
                 loader = viewModel.commits,
@@ -286,8 +292,13 @@ private fun CommitHeader(commit: GlCommit, onOpenPipeline: (GlPipeline) -> Unit)
 }
 
 @Composable
-private fun MrList(loader: PagedLoader<GlMergeRequest>, padding: PaddingValues, onOpen: (GlMergeRequest) -> Unit) {
-    PagedList(loader, padding, empty = "Открытых MR нет") { mrItems(it, onOpen) }
+private fun MrList(
+    loader: PagedLoader<GlMergeRequest>,
+    padding: PaddingValues,
+    onOpen: (GlMergeRequest) -> Unit,
+    header: LazyListScope.() -> Unit = {},
+) {
+    PagedList(loader, padding, empty = "Открытых MR нет", header = header) { mrItems(it, onOpen) }
 }
 
 fun LazyListScope.mrItems(mrs: List<GlMergeRequest>, onOpen: (GlMergeRequest) -> Unit) {

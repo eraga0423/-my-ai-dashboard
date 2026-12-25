@@ -37,6 +37,8 @@ data class Comparison(
 class RefDetails(
     val project: GlProject,
     val name: String,
+    /** false — это тег или коммит. */
+    val branch: Boolean,
     val head: GlCommit,
     /** null — GitLab не разрешил читать MR проекта. */
     val mergeRequests: List<GlMergeRequest>?,
@@ -66,6 +68,7 @@ class RefViewModel(
     private var name = ref.takeIf { exact }
     private var job: Job? = null
 
+    val action = WriteAction(viewModelScope)
     val branches = branchLoader(viewModelScope, repository, project)
     val pipelines = PagedLoader(viewModelScope, GlPipeline::id) { page ->
         repository.read { pipelines(it, project, resolve(), null, page) }
@@ -78,6 +81,12 @@ class RefViewModel(
     fun refresh() {
         load()
         if (pipelines.state.value.loaded) pipelines.refresh()
+    }
+
+    fun runPipeline() = action.run {
+        val name = resolve()
+        repository.write { runPipeline(it, project, name) }
+        pipelines.refresh()
     }
 
     fun chooseBase(branch: String) {
@@ -107,6 +116,7 @@ class RefViewModel(
         val head = async { repository.read { commit(it, project, name) } }
         val info = async { repository.read { project(it, project) } }
         val mrs = async { mergeRequests(name) }
+        val branch = async { repository.read { isBranch(it, project, name) } }
         val base = linkBase ?: repository.compareBases[info.await().id] ?: info.await().defaultBranch
         val headId = head.await().id
         var error: String? = null
@@ -122,6 +132,7 @@ class RefViewModel(
         RefDetails(
             project = info.await(),
             name = name,
+            branch = branch.await(),
             head = head.await(),
             mergeRequests = mrs.await(),
             comparison = comparison,

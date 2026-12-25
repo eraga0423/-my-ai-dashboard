@@ -13,6 +13,15 @@ fun mergeStatus(status: String): Pair<String, Tone> = when (status) {
     "discussions_not_resolved" -> "Есть открытые обсуждения" to Tone.Amber
     "draft_status" -> "Черновик" to Tone.Gray
     "need_rebase" -> "Нужен rebase" to Tone.Amber
+    "not_open" -> "MR не открыт" to Tone.Gray
+    "commits_status" -> "В ветке нет новых коммитов" to Tone.Gray
+    "merge_request_blocked" -> "Ждёт слияния другого MR" to Tone.Amber
+    "merge_time" -> "Слияние разрешено позже" to Tone.Amber
+    "status_checks_must_pass", "security_policy_pipeline_check" -> "Не пройдены внешние проверки" to Tone.Amber
+    "security_policy_violations" -> "Нарушена политика безопасности" to Tone.Red
+    "locked_paths", "locked_lfs_files" -> "Файлы заблокированы" to Tone.Amber
+    "jira_association_missing" -> "Нужна ссылка на задачу Jira" to Tone.Amber
+    "title_regex" -> "Название не по правилам проекта" to Tone.Amber
     "requested_changes" -> "Запрошены правки" to Tone.Amber
     "checking", "unchecked", "preparing", "approvals_syncing" -> "GitLab проверяет MR" to Tone.Gray
     else -> status to Tone.Gray

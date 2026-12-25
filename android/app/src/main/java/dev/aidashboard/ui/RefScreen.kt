@@ -13,9 +13,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -24,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +60,7 @@ fun RefScreen(
     onOpenCommit: (GlCommit) -> Unit,
     onOpenMr: (GlMergeRequest) -> Unit,
     onOpenPipeline: (GlPipeline) -> Unit,
+    onCreateMr: (source: String) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(initialTab) }
@@ -85,7 +89,15 @@ fun RefScreen(
         ) { padding ->
             when {
                 tab == RefTab.Pipelines ->
-                    PipelineList(viewModel.pipelines, padding, "Для этой ветки или тега пайплайнов нет", onOpenPipeline)
+                    PipelineList(
+                        loader = viewModel.pipelines,
+                        padding = padding,
+                        empty = "Для этой ветки или тега пайплайнов нет",
+                        onOpen = onOpenPipeline,
+                        header = {
+                            details?.let { item(key = "run") { RunPipelineButton(it, viewModel) } }
+                        },
+                    )
                 details == null || tab == RefTab.Overview -> RefreshableList(
                     loading = details == null && state.error == null,
                     refreshing = state.refreshing,
@@ -106,6 +118,13 @@ fun RefScreen(
                         )
                     }
                     val mrs = details.mergeRequests
+                    if (details.branch && details.name != details.project.defaultBranch && mrs?.isEmpty() == true) {
+                        item(key = "new-mr") {
+                            Button(onClick = { onCreateMr(details.name) }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Создать MR")
+                            }
+                        }
+                    }
                     if (mrs == null) {
                         item(key = "mrs-hidden") { Muted("GitLab не показал MR этого проекта") }
                     } else if (mrs.isNotEmpty()) {
@@ -141,13 +160,36 @@ fun RefScreen(
         screen {}
     }
     if (choosingBase) {
-        BaseDialog(
-            viewModel = viewModel,
+        BranchDialog(
+            title = "С какой веткой сравнивать",
+            branches = viewModel.branches,
             onChoose = {
                 choosingBase = false
                 viewModel.chooseBase(it)
             },
             onDismiss = { choosingBase = false },
+        )
+    }
+}
+
+@Composable
+private fun RunPipelineButton(details: RefDetails, viewModel: RefViewModel) {
+    val action by viewModel.action.state.collectAsStateWithLifecycle()
+    var confirming by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedButton(onClick = { confirming = true }, enabled = !action.busy, modifier = Modifier.fillMaxWidth()) {
+            Text(if (action.busy) "Запускаем…" else "Запустить пайплайн…")
+        }
+        action.error?.let { Text(it, color = Tone.Red.color(), style = MaterialTheme.typography.bodyMedium) }
+    }
+    if (confirming) {
+        ConfirmDialog(
+            title = "Запустить пайплайн?",
+            text = "Ветка или тег «${details.name}», проект ${details.project.path}.\n\n" +
+                "GitLab возьмёт последний коммит. Если в настройках CI есть автоматический deploy, он тоже выполнится.",
+            confirm = "Запустить",
+            onDismiss = { confirming = false },
+            onConfirm = viewModel::runPipeline,
         )
     }
 }
@@ -243,13 +285,18 @@ private fun NoComparison(details: RefDetails, onRefresh: () -> Unit, padding: Pa
 }
 
 @Composable
-private fun BaseDialog(viewModel: RefViewModel, onChoose: (String) -> Unit, onDismiss: () -> Unit) {
+fun BranchDialog(
+    title: String,
+    branches: QueryLoader<String, GlBranch>,
+    onChoose: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("С какой веткой сравнивать") },
+        title = { Text(title) },
         text = {
             Box(Modifier.height(420.dp)) {
-                BranchList(viewModel.branches, PaddingValues(0.dp)) { onChoose(it.name) }
+                BranchList(branches, PaddingValues(0.dp)) { onChoose(it.name) }
             }
         },
         confirmButton = {},

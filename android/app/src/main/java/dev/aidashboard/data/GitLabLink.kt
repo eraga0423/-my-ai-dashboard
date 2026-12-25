@@ -3,7 +3,7 @@ package dev.aidashboard.data
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-enum class MrTab { Overview, Changes, Commits, Pipelines }
+enum class MrTab { Overview, Changes, Discussions, Commits, Pipelines }
 
 enum class ProjectTab { MergeRequests, Commits, Branches, Tags, Pipelines }
 
@@ -90,10 +90,12 @@ private fun parseTarget(url: HttpUrl): GitLabTarget? {
             // GitLab открывает отдельный коммит MR на вкладке изменений.
             val sha = url.queryParameter("commit_id")?.takeIf(SHA::matches)
             if (sha != null) return GitLabTarget.Commit(project, sha)
-            val tab = when (rest.getOrNull(1)) {
-                "diffs" -> MrTab.Changes
-                "commits" -> MrTab.Commits
-                "pipelines" -> MrTab.Pipelines
+            val tab = when {
+                // Такие ссылки приходят в уведомлениях о комментариях.
+                url.fragment?.startsWith("note_") == true -> MrTab.Discussions
+                rest.getOrNull(1) == "diffs" -> MrTab.Changes
+                rest.getOrNull(1) == "commits" -> MrTab.Commits
+                rest.getOrNull(1) == "pipelines" -> MrTab.Pipelines
                 else -> MrTab.Overview
             }
             GitLabTarget.MergeRequest(project, iid, tab)

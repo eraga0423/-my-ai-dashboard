@@ -29,6 +29,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,12 +55,15 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.aidashboard.data.CiAction
 import dev.aidashboard.data.GlJob
 import dev.aidashboard.data.GlPipeline
 import dev.aidashboard.data.JobLog
 import dev.aidashboard.data.LogColor
 import dev.aidashboard.data.LogLine
 import dev.aidashboard.data.PipelineJob
+import dev.aidashboard.data.jobActions
+import dev.aidashboard.data.pipelineActions
 import dev.aidashboard.data.refTitle
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
@@ -125,7 +129,7 @@ fun PipelineCard(pipeline: GlPipeline, onClick: () -> Unit) {
 
 @Composable
 fun PipelineScreen(
-    viewModel: PollingViewModel<PipelineDetails>,
+    viewModel: PipelineViewModel,
     id: Long,
     onBack: () -> Unit,
     onOpenJob: (GlJob) -> Unit,
@@ -144,6 +148,21 @@ fun PipelineScreen(
     ) { padding ->
         PollingList(viewModel, padding) { details ->
             item(key = "pipeline") { PipelineHeader(details.pipeline) }
+            item(key = "actions") {
+                val pipeline = details.pipeline
+                val place = listOfNotNull(pipeline.ref?.let(::refTitle), pipeline.sha?.take(8)).joinToString(" · ")
+                CiButtons(viewModel.action, pipelineActions(pipeline.status, details.stages), viewModel::act) { action ->
+                    if (action == CiAction.Retry) {
+                        CiQuestion(
+                            "Повторить пайплайн #$id?",
+                            "$place\n\nЗаново запустятся только упавшие и отменённые задачи.",
+                            "Повторить упавшие",
+                        )
+                    } else {
+                        CiQuestion("Отменить пайплайн #$id?", "$place\n\nВсе незавершённые задачи остановятся.", "Отменить пайплайн")
+                    }
+                }
+            }
             if (details.stages.isEmpty()) item(key = "no-jobs") { Muted("Задач в пайплайне нет") }
             details.stages.forEach { stage ->
                 item(key = "stage-${stage.name}") { SectionTitle(stage.name) }
@@ -208,7 +227,7 @@ private fun JobCard(item: PipelineJob, onClick: (() -> Unit)?) {
 /** Задача и её лог. Лог открывается с конца, потому что причина падения обычно там. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun JobScreen(viewModel: PollingViewModel<JobDetails>, id: Long, onBack: () -> Unit) {
+fun JobScreen(viewModel: JobViewModel, id: Long, onBack: () -> Unit, onOpenJob: (GlJob) -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val prefs = remember { DiffPrefs(context) }
@@ -235,6 +254,13 @@ fun JobScreen(viewModel: PollingViewModel<JobDetails>, id: Long, onBack: () -> U
     }
 
     PollWhileVisible(viewModel)
+    val created by viewModel.created.collectAsStateWithLifecycle()
+    LaunchedEffect(created) {
+        created?.let {
+            viewModel.openedCreated()
+            onOpenJob(it)
+        }
+    }
     LaunchedEffect(log) {
         if (log == null || log.lines.isEmpty()) return@LaunchedEffect
         // Высота списка меняется после первого показа, при повороте и с клавиатурой: конец лога должен остаться виден.
@@ -259,7 +285,12 @@ fun JobScreen(viewModel: PollingViewModel<JobDetails>, id: Long, onBack: () -> U
                     TextButton(onClick = { searching = !searching }) { Text(if (searching) "Закрыть поиск" else "Поиск") }
                     JobMenu(prefs, job?.webUrl?.takeIf { it.startsWith("https://") })
                 }
-                job?.let { JobSummary(it) }
+                job?.let {
+                    JobSummary(it)
+                    Box(Modifier.padding(horizontal = 16.dp)) {
+                        CiButtons(viewModel.action, jobActions(it.status), viewModel::act) { action -> jobQuestion(it, action) }
+                    }
+                }
                 if (searching) {
                     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         SearchField(query, "Поиск в логе", Modifier.weight(1f)) {
@@ -350,6 +381,50 @@ fun JobScreen(viewModel: PollingViewModel<JobDetails>, id: Long, onBack: () -> U
                 }
             }
         }
+    }
+}
+
+private class CiQuestion(val title: String, val text: String, val confirm: String)
+
+private fun jobQuestion(job: GlJob, action: CiAction): CiQuestion {
+    val place = listOfNotNull(
+        "Этап ${job.stage}",
+        (job.ref ?: job.pipeline?.ref)?.let(::refTitle),
+        job.pipeline?.sha?.take(8),
+    ).joinToString(" · ")
+    // Название задачи не говорит точно, что она делает, поэтому предупреждение есть всегда.
+    val warning = "Если задача разворачивает приложение или меняет данные, это произойдёт на самом деле."
+    return when (action) {
+        CiAction.Run -> CiQuestion("Запустить «${job.name}»?", "$place\n\n$warning", "Запустить")
+        CiAction.Retry -> CiQuestion("Повторить «${job.name}»?", "$place\n\nБудет создана новая попытка. $warning", "Повторить")
+        CiAction.Cancel -> CiQuestion("Отменить «${job.name}»?", place, "Отменить задачу")
+    }
+}
+
+/** Кнопки CI: каждая сначала показывает вопрос. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CiButtons(
+    write: WriteAction,
+    actions: List<CiAction>,
+    onAct: (CiAction) -> Unit,
+    question: (CiAction) -> CiQuestion,
+) {
+    val state by write.state.collectAsStateWithLifecycle()
+    var asked by remember { mutableStateOf<CiAction?>(null) }
+    if (actions.isEmpty() && state.error == null && !state.busy) return
+    Column {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            actions.forEach { action ->
+                OutlinedButton(onClick = { asked = action }, enabled = !state.busy) { Text(question(action).confirm) }
+            }
+        }
+        if (state.busy) Muted("Ждём ответа GitLab…")
+        state.error?.let { Text(it, color = Tone.Red.color(), style = MaterialTheme.typography.bodyMedium) }
+    }
+    asked?.let { action ->
+        val shown = question(action)
+        ConfirmDialog(shown.title, shown.text, shown.confirm, onDismiss = { asked = null }) { onAct(action) }
     }
 }
 

@@ -18,6 +18,8 @@ private val Dark = darkColorScheme(
     onSurface = Color(0xFFE2E8F0),
     onSurfaceVariant = Color(0xFFA3B1C6),
     surfaceContainer = Color(0xFF1E293B),
+    // Фон диалогов: карточки на нём должны выделяться.
+    surfaceContainerHigh = Color(0xFF172033),
     surfaceContainerHighest = Color(0xFF1E293B),
     outline = Color(0xFF64748B),
     outlineVariant = Color(0xFF334155),
@@ -34,6 +36,7 @@ private val Light = lightColorScheme(
     onSurface = Color(0xFF0F172A),
     onSurfaceVariant = Color(0xFF475569),
     surfaceContainer = Color.White,
+    surfaceContainerHigh = Color(0xFFF5F7FB),
     surfaceContainerHighest = Color.White,
     outline = Color(0xFF64748B),
     outlineVariant = Color(0xFFD5DCE6),

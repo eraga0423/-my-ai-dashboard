@@ -46,12 +46,16 @@ import dev.aidashboard.ui.GitLabConnectScreen
 import dev.aidashboard.ui.GitLabHomeScreen
 import dev.aidashboard.ui.GitLabHomeViewModel
 import dev.aidashboard.ui.JobScreen
+import dev.aidashboard.ui.JobViewModel
 import dev.aidashboard.ui.LinkProblemDialog
 import dev.aidashboard.ui.LoginScreen
 import dev.aidashboard.ui.LoginViewModel
 import dev.aidashboard.ui.MrScreen
 import dev.aidashboard.ui.MrViewModel
+import dev.aidashboard.ui.NewMrScreen
+import dev.aidashboard.ui.NewMrViewModel
 import dev.aidashboard.ui.PipelineScreen
+import dev.aidashboard.ui.PipelineViewModel
 import dev.aidashboard.ui.PollingViewModel
 import dev.aidashboard.ui.ProjectScreen
 import dev.aidashboard.ui.ProjectViewModel
@@ -59,8 +63,6 @@ import dev.aidashboard.ui.RefScreen
 import dev.aidashboard.ui.RefViewModel
 import dev.aidashboard.ui.TaskScreen
 import dev.aidashboard.ui.TasksScreen
-import dev.aidashboard.ui.jobViewModel
-import dev.aidashboard.ui.pipelineViewModel
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
@@ -200,6 +202,7 @@ private fun NavGraphBuilder.gitLabScreens(
                 initialTab = entry.tab(ProjectTab.MergeRequests),
                 onBack = { nav.back(entry) },
                 onOpenMr = { nav.openMr(project, it.iid) },
+                onCreateMr = { nav.openNewMr(project, "") },
                 onOpenBranch = { nav.openRef(project, it.name) },
                 onOpenTag = { nav.openRef(project, it.name) },
                 onOpenCommit = { nav.openCommit(project, it) },
@@ -222,6 +225,7 @@ private fun NavGraphBuilder.gitLabScreens(
                 onBack = { nav.back(entry) },
                 onOpenCommit = { nav.openCommit(project, it) },
                 onOpenMr = { nav.openMr(project, it.iid) },
+                onCreateMr = { nav.openNewMr(project, it) },
                 onOpenPipeline = { nav.openPipeline(entry, project, it) },
             )
         }
@@ -231,7 +235,7 @@ private fun NavGraphBuilder.gitLabScreens(
         val id = entry.argument("id").toLong()
         GitLabGate(nav, gitLab, linkPending) { session ->
             PipelineScreen(
-                viewModel = viewModel(key = session.key()) { pipelineViewModel(gitLab, project, id) },
+                viewModel = viewModel(key = session.key()) { PipelineViewModel(gitLab, project, id) },
                 id = id,
                 onBack = { nav.back(entry) },
                 onOpenJob = { nav.open("gitlab/job/${Uri.encode(project)}/${it.id}") },
@@ -240,12 +244,31 @@ private fun NavGraphBuilder.gitLabScreens(
         }
     }
     composable("gitlab/job/{project}/{id}") { entry ->
+        val project = entry.argument("project")
         val id = entry.argument("id").toLong()
         GitLabGate(nav, gitLab, linkPending) { session ->
             JobScreen(
-                viewModel = viewModel(key = session.key()) { jobViewModel(gitLab, entry.argument("project"), id) },
+                viewModel = viewModel(key = session.key()) { JobViewModel(gitLab, project, id) },
                 id = id,
                 onBack = { nav.back(entry) },
+                onOpenJob = { nav.navigate("gitlab/job/${Uri.encode(project)}/${it.id}") },
+            )
+        }
+    }
+    composable("gitlab/new-mr/{project}?source={source}") { entry ->
+        val project = entry.argument("project")
+        GitLabGate(nav, gitLab, linkPending) { session ->
+            NewMrScreen(
+                viewModel = viewModel(key = session.key()) { NewMrViewModel(gitLab, project) },
+                initialSource = entry.argument("source"),
+                onBack = { nav.back(entry) },
+                onCreated = {
+                    // «Назад» из созданного MR не должно возвращать к уже отправленной форме.
+                    if (nav.currentBackStackEntry == entry) {
+                        nav.popBackStack()
+                        nav.openMr(project, it.iid)
+                    }
+                },
             )
         }
     }
@@ -348,6 +371,9 @@ private fun NavController.switchTab(route: String) = navigate(route) {
 private fun NavController.open(route: String) = navigate(route) { launchSingleTop = true }
 
 private fun NavController.openMr(project: String, iid: Long) = open("gitlab/mr/${Uri.encode(project)}/$iid")
+
+private fun NavController.openNewMr(project: String, source: String) =
+    open("gitlab/new-mr/${Uri.encode(project)}?source=${Uri.encode(source)}")
 
 private fun NavController.openCommit(project: String, commit: GlCommit) =
     open("gitlab/commit/${Uri.encode(project)}/${commit.id}")

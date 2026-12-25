@@ -20,7 +20,7 @@ class GitLabLinkTest {
     @Test
     fun `merge request links with nested groups, tabs, query and fragment`() {
         assertEquals(GitLabTarget.MergeRequest("g/sub/app", 123), target("g/sub/app/-/merge_requests/123"))
-        assertEquals(GitLabTarget.MergeRequest("g/app", 1), target("g/app/-/merge_requests/1/?a=b#note_5"))
+        assertEquals(GitLabTarget.MergeRequest("g/app", 1, MrTab.Discussions), target("g/app/-/merge_requests/1/?a=b#note_5"))
         assertEquals(GitLabTarget.MergeRequest("g/app", 1, MrTab.Changes), target("g/app/-/merge_requests/1/diffs"))
         assertEquals(GitLabTarget.MergeRequest("g/app", 1, MrTab.Commits), target("g/app/-/merge_requests/1/commits"))
         assertEquals(GitLabTarget.Commit("g/app", sha), target("g/app/-/merge_requests/1/diffs?commit_id=$sha"))

@@ -6,6 +6,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -15,8 +17,10 @@ import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.Response
 import okio.Buffer
+import okio.BufferedSink
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -52,6 +56,31 @@ internal suspend fun <T> OkHttpClient.fetch(request: Request, type: Deserializat
                 throw DataException("Сервер вернул неожиданный ответ", e)
             }
         }
+    }
+}
+
+/** Для запросов, у которых важен только успех: ответ на них бывает и пустым. */
+internal suspend fun OkHttpClient.fetchOk(request: Request) {
+    val response = newCall(request).await()
+    withContext(Dispatchers.IO) {
+        response.use {
+            if (!it.isSuccessful) throw ApiException(it.code, errorDetail(it.body?.string().orEmpty()) ?: "HTTP ${it.code}")
+        }
+    }
+}
+
+/** OkHttp не повторит такой запрос после обрыва связи: иначе комментарий или запуск мог бы продублироваться. */
+internal class OneShotBody(text: String) : RequestBody() {
+    private val bytes = text.toByteArray()
+
+    override fun contentType() = JSON_TYPE
+
+    override fun contentLength() = bytes.size.toLong()
+
+    override fun isOneShot() = true
+
+    override fun writeTo(sink: BufferedSink) {
+        sink.write(bytes)
     }
 }
 
@@ -92,9 +121,16 @@ private const val CHUNK = 64L * 1024
 private fun errorDetail(text: String): String? = try {
     val body = HarnessJson.parseToJsonElement(text) as? JsonObject
     listOf("detail", "message", "error_description", "error")
-        .firstNotNullOfOrNull { (body?.get(it) as? JsonPrimitive)?.contentOrNull }
+        .firstNotNullOfOrNull { name -> body?.get(name)?.let(::plainText)?.takeIf { it.isNotBlank() } }
 } catch (_: SerializationException) {
     null
+}
+
+/** GitLab присылает и строку, и список ошибок, и ошибки по полям: `{"title":["can't be blank"]}`. */
+private fun plainText(value: JsonElement): String? = when (value) {
+    is JsonPrimitive -> value.contentOrNull
+    is JsonArray -> value.mapNotNull(::plainText).joinToString("; ")
+    is JsonObject -> value.entries.joinToString("; ") { (field, errors) -> "$field: ${plainText(errors).orEmpty()}" }
 }
 
 private suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->

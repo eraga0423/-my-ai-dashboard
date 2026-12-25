@@ -33,6 +33,8 @@ data class GlJob(
     @SerialName("started_at") val startedAt: String? = null,
     @SerialName("web_url") val webUrl: String? = null,
     @SerialName("downstream_pipeline") val downstream: GlPipeline? = null,
+    val ref: String? = null,
+    val pipeline: GlPipeline? = null,
 )
 
 data class PipelineJob(val job: GlJob, val attempts: Int, val trigger: Boolean)
@@ -61,6 +63,24 @@ private val FINISHED = setOf("success", "failed", "canceled", "skipped", "manual
 
 /** Статус ещё изменится без участия пользователя. */
 fun isCiActive(status: String) = status.isNotEmpty() && status !in FINISHED
+
+enum class CiAction { Run, Retry, Cancel }
+
+/** Что GitLab позволяет сделать с задачей в таком состоянии. Права он проверяет сам при выполнении. */
+fun jobActions(status: String): List<CiAction> = when (status) {
+    "manual", "scheduled" -> listOf(CiAction.Run)
+    "success", "failed", "canceled" -> listOf(CiAction.Retry)
+    "created", "pending", "preparing", "waiting_for_resource", "running" -> listOf(CiAction.Cancel)
+    else -> emptyList()
+}
+
+/** Повтор пайплайна перезапускает только упавшие и отменённые задачи. */
+fun pipelineActions(status: String, stages: List<PipelineStage>): List<CiAction> = buildList {
+    if (stages.any { stage -> stage.jobs.any { it.job.status == "failed" || it.job.status == "canceled" } }) {
+        add(CiAction.Retry)
+    }
+    if (isCiActive(status) && status != "canceling") add(CiAction.Cancel)
+}
 
 private val MR_REF = Regex("""refs/merge-requests/(\d+)/.+""")
 

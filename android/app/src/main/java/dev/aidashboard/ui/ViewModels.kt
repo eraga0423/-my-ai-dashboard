@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -65,12 +67,16 @@ class LoginViewModel(private val repository: Repository) : ViewModel() {
 data class LoadState<T>(val data: T? = null, val error: String? = null, val refreshing: Boolean = false)
 
 /** Загружает данные экрана и обновляет их, пока экран виден и [active] допускает изменения. */
-class PollingViewModel<T : Any>(
+open class PollingViewModel<T : Any>(
     private val active: (T) -> Boolean = { true },
     private val load: suspend () -> T,
 ) : ViewModel() {
     private val _state = MutableStateFlow(LoadState<T>())
     val state: StateFlow<LoadState<T>> = _state
+    private val loading = Mutex()
+
+    /** Сколько ещё раз обновить данные, даже если они выглядят окончательными. */
+    private var extraPolls = 0
 
     fun refresh() {
         if (_state.value.refreshing) return
@@ -80,12 +86,22 @@ class PollingViewModel<T : Any>(
 
     suspend fun poll() {
         while (true) {
-            if (_state.value.data?.let(active) != false) loadOnce()
+            if (extraPolls > 0 || _state.value.data?.let(active) != false) {
+                extraPolls = maxOf(0, extraPolls - 1)
+                loadOnce()
+            }
             delay(POLL_INTERVAL_MS)
         }
     }
 
-    private suspend fun loadOnce() {
+    /** GitLab меняет статус не сразу, поэтому после действия данные обновляются ещё несколько раз. */
+    protected suspend fun reloadAfterAction() {
+        extraPolls = POLLS_AFTER_ACTION
+        loadOnce()
+    }
+
+    // Запросы идут по очереди: ответ, начатый до действия, не должен заменить более свежий.
+    private suspend fun loadOnce() = loading.withLock {
         try {
             val data = load()
             _state.value = LoadState(data = data)
@@ -97,5 +113,6 @@ class PollingViewModel<T : Any>(
 
     private companion object {
         const val POLL_INTERVAL_MS = 15_000L
+        const val POLLS_AFTER_ACTION = 4
     }
 }

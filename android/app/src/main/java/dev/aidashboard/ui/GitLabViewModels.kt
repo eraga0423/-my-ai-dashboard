@@ -6,7 +6,6 @@ import dev.aidashboard.BuildConfig
 import dev.aidashboard.data.ApiException
 import dev.aidashboard.data.FileDiff
 import dev.aidashboard.data.GitLabRepository
-import dev.aidashboard.data.GlApprovals
 import dev.aidashboard.data.GlBranch
 import dev.aidashboard.data.GlCommit
 import dev.aidashboard.data.GlDiff
@@ -121,91 +120,4 @@ class CommitViewModel(private val repository: GitLabRepository, private val proj
             }
         }
     }
-}
-
-data class MrDetails(val mr: GlMergeRequest, val approvals: GlApprovals?)
-
-data class ActionState(val busy: Boolean = false, val error: String? = null)
-
-/**
- * MR обновляется только по команде пользователя: одобрение относится к версии,
- * которая была на экране, а не к незаметно подгруженной.
- */
-class MrViewModel(
-    private val repository: GitLabRepository,
-    private val project: String,
-    private val iid: Long,
-) : ViewModel() {
-    private val _state = MutableStateFlow(LoadState<MrDetails>())
-    val state: StateFlow<LoadState<MrDetails>> = _state
-    private val _action = MutableStateFlow(ActionState())
-    val action: StateFlow<ActionState> = _action
-
-    val commits = PagedLoader(viewModelScope, GlCommit::id) { page ->
-        repository.read { mrCommits(it, project, iid, page) }
-    }
-    val diffs = PagedLoader(viewModelScope, FileDiff::path) { page ->
-        repository.read { mrDiffs(it, project, iid, page) }.parsed()
-    }
-
-    val pipelines = PagedLoader(viewModelScope, GlPipeline::id) { page ->
-        repository.read { mrPipelines(it, project, iid, page) }
-    }
-
-    init {
-        viewModelScope.launch { load() }
-    }
-
-    fun refresh() {
-        if (_state.value.refreshing) return
-        _state.update { it.copy(refreshing = true) }
-        _action.value = ActionState()
-        viewModelScope.launch {
-            // Сначала версия MR, потом изменения: иначе можно одобрить то, чего не было на экране.
-            load()
-            listOf(commits, diffs, pipelines).filter { it.state.value.loaded }.forEach { it.refresh() }
-        }
-    }
-
-    fun approve(sha: String) = act { repository.approve(project, iid, sha) }
-
-    fun unapprove() = act { repository.unapprove(project, iid) }
-
-    private suspend fun load() {
-        try {
-            val mr = repository.read { mergeRequest(it, project, iid) }
-            _state.value = LoadState(MrDetails(mr, loadApprovals()))
-        } catch (e: IOException) {
-            _state.update { it.copy(error = errorText(e), refreshing = false) }
-        }
-    }
-
-    private suspend fun loadApprovals(): GlApprovals? = try {
-        repository.read { approvals(it, project, iid) }
-    } catch (e: ApiException) {
-        // Сведения об одобрениях бывают закрыты, сам MR при этом читается.
-        if (e.code == 403 || e.code == 404) null else throw e
-    }
-
-    private fun act(block: suspend () -> Unit) {
-        if (_action.value.busy) return
-        _action.value = ActionState(busy = true)
-        viewModelScope.launch {
-            _action.value = try {
-                block()
-                val approvals = loadApprovals()
-                _state.update { s -> s.copy(data = s.data?.copy(approvals = approvals)) }
-                ActionState()
-            } catch (e: IOException) {
-                ActionState(error = approvalError(e))
-            }
-        }
-    }
-}
-
-fun approvalError(e: IOException): String = when ((e as? ApiException)?.code) {
-    401 -> "GitLab не разрешил это действие: нет права одобрять этот MR или токен недействителен"
-    403 -> "Недостаточно прав: проверьте, что у токена есть scope api"
-    409 -> "В MR появились новые коммиты. Обновите экран и просмотрите изменения ещё раз."
-    else -> errorText(e)
 }

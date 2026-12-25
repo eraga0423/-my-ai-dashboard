@@ -4,12 +4,11 @@ import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable
-import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.serializer
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 
 /** [total] известен не для всех списков. */
 data class Page<T>(val items: List<T>, val next: Int?, val total: Int? = null)
@@ -164,19 +163,86 @@ class GitLabApi(private val client: OkHttpClient = httpClient) {
     suspend fun commitDiffs(session: Session, project: String, sha: String, page: Int): Page<GlDiff> =
         page(session, GlDiff.serializer(), page, "projects", project, "repository", "commits", sha, "diff")
 
-    /** GitLab ответит 409, если в MR уже есть коммиты новее [sha]. */
-    suspend fun approve(session: Session, project: String, iid: Long, sha: String) {
-        val body = HarnessJson.encodeToString(ApproveRequest.serializer(), ApproveRequest(sha))
-        post(session, body, "projects", project, "merge_requests", "$iid", "approve")
+    suspend fun isBranch(session: Session, project: String, name: String): Boolean = try {
+        get(session, GlBranch.serializer(), "projects", project, "repository", "branches", name)
+        true
+    } catch (e: ApiException) {
+        if (e.code == 404) false else throw e
     }
+
+    suspend fun discussions(session: Session, project: String, iid: Long, page: Int): Page<GlDiscussion> = page(
+        session, GlDiscussion.serializer(), page, "projects", project, "merge_requests", "$iid", "discussions",
+        perPage = MAX_PER_PAGE,
+    )
+
+    /** GitLab ответит 409, если в MR уже есть коммиты новее [sha]. */
+    suspend fun approve(session: Session, project: String, iid: Long, sha: String) =
+        send(session, json(ApproveRequest(sha)), "projects", project, "merge_requests", "$iid", "approve")
 
     suspend fun unapprove(session: Session, project: String, iid: Long) =
-        post(session, "{}", "projects", project, "merge_requests", "$iid", "unapprove")
+        send(session, EMPTY, "projects", project, "merge_requests", "$iid", "unapprove")
 
-    private suspend fun post(session: Session, body: String, vararg path: String) {
-        val request = request(session, path).post(body.toRequestBody(JSON_TYPE)).build()
-        client.fetch(request, JsonElement.serializer())
+    /** Без [position] обсуждение относится ко всему MR. */
+    suspend fun startDiscussion(session: Session, project: String, iid: Long, body: String, position: GlPosition?) =
+        send(
+            session, json(NoteRequest(body, position)),
+            "projects", project, "merge_requests", "$iid", "discussions",
+        )
+
+    suspend fun reply(session: Session, project: String, iid: Long, discussion: String, body: String) = send(
+        session, json(NoteRequest(body)),
+        "projects", project, "merge_requests", "$iid", "discussions", discussion, "notes",
+    )
+
+    suspend fun resolve(session: Session, project: String, iid: Long, discussion: String, resolved: Boolean) = send(
+        session, json(ResolveRequest(resolved)),
+        "projects", project, "merge_requests", "$iid", "discussions", discussion, method = "PUT",
+    )
+
+    suspend fun createMergeRequest(session: Session, project: String, body: NewMergeRequest): GlMergeRequest =
+        send(session, GlMergeRequest.serializer(), json(body), "projects", project, "merge_requests")
+
+    suspend fun updateMergeRequest(session: Session, project: String, iid: Long, body: UpdateMergeRequest) =
+        send(session, json(body), "projects", project, "merge_requests", "$iid", method = "PUT")
+
+    /** GitLab сольёт только версию [MergeRequestBody.sha] и только если это разрешают правила проекта. */
+    suspend fun merge(session: Session, project: String, iid: Long, body: MergeRequestBody) =
+        send(session, json(body), "projects", project, "merge_requests", "$iid", "merge", method = "PUT")
+
+    suspend fun cancelAutoMerge(session: Session, project: String, iid: Long) =
+        send(session, EMPTY, "projects", project, "merge_requests", "$iid", "cancel_auto_merge")
+
+    suspend fun runPipeline(session: Session, project: String, ref: String): GlPipeline =
+        send(session, GlPipeline.serializer(), json(PipelineRequest(ref)), "projects", project, "pipeline")
+
+    suspend fun retryPipeline(session: Session, project: String, id: Long) =
+        send(session, EMPTY, "projects", project, "pipelines", "$id", "retry")
+
+    suspend fun cancelPipeline(session: Session, project: String, id: Long) =
+        send(session, EMPTY, "projects", project, "pipelines", "$id", "cancel")
+
+    /** Возвращает задачу после действия: у повтора это новая задача со своим ID. */
+    suspend fun jobAction(session: Session, project: String, id: Long, action: CiAction): GlJob {
+        val name = when (action) {
+            CiAction.Run -> "play"
+            CiAction.Retry -> "retry"
+            CiAction.Cancel -> "cancel"
+        }
+        return send(session, GlJob.serializer(), EMPTY, "projects", project, "jobs", "$id", name)
     }
+
+    private inline fun <reified T> json(value: T): String = HarnessJson.encodeToString(serializer<T>(), value)
+
+    private suspend fun send(session: Session, body: String, vararg path: String, method: String = "POST") {
+        client.fetchOk(request(session, path).method(method, OneShotBody(body)).build())
+    }
+
+    private suspend fun <T> send(
+        session: Session,
+        type: DeserializationStrategy<T>,
+        body: String,
+        vararg path: String,
+    ): T = client.fetch(request(session, path).post(OneShotBody(body)).build(), type).data
 
     private suspend fun <T> get(session: Session, type: DeserializationStrategy<T>, vararg path: String): T =
         client.fetch(request(session, path).build(), type).data
@@ -222,6 +288,7 @@ class GitLabApi(private val client: OkHttpClient = httpClient) {
     }
 
     private companion object {
+        const val EMPTY = "{}"
         const val PER_PAGE = 30
         const val MAX_REF_PARTS = 8
         const val MAX_PER_PAGE = 100

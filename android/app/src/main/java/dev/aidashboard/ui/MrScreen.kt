@@ -5,16 +5,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,12 +22,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aidashboard.data.GlCommit
+import dev.aidashboard.data.GlDiscussion
 import dev.aidashboard.data.GlPipeline
+import dev.aidashboard.data.GlPosition
+import dev.aidashboard.data.HarnessJson
 import dev.aidashboard.data.MrTab
+import dev.aidashboard.data.commentPosition
+import dev.aidashboard.data.lineThreads
+import kotlinx.serialization.Serializable
 
 private val MR_TABS = listOf(
     MrTab.Overview to "Обзор",
     MrTab.Changes to "Изменения",
+    MrTab.Discussions to "Обсуждения",
     MrTab.Commits to "Коммиты",
     MrTab.Pipelines to "Пайплайны",
 )
@@ -47,7 +52,54 @@ fun MrScreen(
     var tab by rememberSaveable { mutableStateOf(initialTab) }
     val openInBrowser = rememberBrowser()
     val webUrl = state.data?.mr?.webUrl?.takeIf { it.startsWith("https://") }
-    DiffHost(viewModel.diffs, webUrl?.let { "$it/diffs" }) { onOpenFile ->
+    val refs = state.data?.mr?.diffRefs
+    val threads by viewModel.discussions.state.collectAsStateWithLifecycle()
+    val talk by viewModel.talk.state.collectAsStateWithLifecycle()
+    var openFile by rememberSaveable { mutableStateOf<String?>(null) }
+    // Форма хранит само место, а не номер строки на экране: после обновления строка может быть другой.
+    var form by rememberSaveable { mutableStateOf<String?>(null) }
+    var formStarted by rememberSaveable { mutableStateOf(0) }
+    var resolving by remember { mutableStateOf<GlDiscussion?>(null) }
+    fun compose(target: CommentTarget) {
+        viewModel.talk.clearError()
+        formStarted = talk.done
+        form = HarnessJson.encodeToString(CommentTarget.serializer(), target)
+    }
+    fun actions(onOpenFile: ((String) -> Unit)?) = ThreadActions(
+        onReply = { compose(CommentTarget(discussion = it.id, quote = it.notes.firstOrNull()?.body?.take(200))) },
+        onResolve = { resolving = it },
+        onOpenFile = onOpenFile,
+    )
+    LaunchedEffect(talk.done) {
+        when {
+            talk.done > formStarted -> form = null
+            // Приложение перезапустилось: счёт начался заново, а набранный текст нужно сохранить.
+            talk.done < formStarted -> formStarted = talk.done
+        }
+    }
+    // Обсуждения нужны и в изменениях: они показываются под своими строками.
+    LaunchedEffect(tab, threads.items.size, threads.next) {
+        if (tab == MrTab.Changes || tab == MrTab.Discussions) {
+            viewModel.discussions.start()
+            if (threads.next != null && threads.items.size < MAX_THREADS) viewModel.discussions.more()
+        }
+    }
+    val lines = remember(threads.items, refs) { lineThreads(threads.items, refs) }
+    val comments = refs?.let {
+        DiffComments(
+            threads = lines,
+            onComment = { file, line -> commentPosition(it, file, line)?.let { place -> compose(CommentTarget(position = place)) } },
+            card = { thread -> ThreadCard(thread, it, actions(null)) },
+        )
+    }
+
+    DiffHost(
+        loader = viewModel.diffs,
+        webUrl = webUrl?.let { "$it/diffs" },
+        openPath = openFile,
+        onOpenPath = { openFile = it },
+        comments = comments,
+    ) { onOpenFile ->
         Scaffold(
             topBar = {
                 Column {
@@ -62,6 +114,17 @@ fun MrScreen(
                 MrTab.Overview -> Overview(viewModel, state, padding)
                 MrTab.Changes ->
                     FileList(viewModel.diffs, padding, "Изменённых файлов нет", viewModel::refresh, onOpenFile)
+                MrTab.Discussions -> DiscussionList(
+                    loader = viewModel.discussions,
+                    refs = refs,
+                    padding = padding,
+                    onRefresh = viewModel::refresh,
+                    onComment = { compose(CommentTarget()) },
+                    actions = actions { path ->
+                        tab = MrTab.Changes
+                        openFile = path
+                    },
+                )
                 MrTab.Commits -> PagedList(viewModel.commits, padding, "Коммитов нет", viewModel::refresh) {
                     commitItems(it, onOpenCommit)
                 }
@@ -75,7 +138,51 @@ fun MrScreen(
             }
         }
     }
+
+    form?.let { saved ->
+        val target = remember(saved) { HarnessJson.decodeFromString(CommentTarget.serializer(), saved) }
+        CommentDialog(
+            title = if (target.discussion != null) "Ответ в !$iid" else "Комментарий к !$iid",
+            place = target.position?.let(::placeTitle) ?: target.quote?.let { "На: $it" } ?: "Ко всему MR",
+            state = talk,
+            onSend = { text ->
+                if (target.discussion != null) viewModel.reply(target.discussion, text) else viewModel.comment(text, target.position)
+            },
+            onDismiss = { form = null },
+        )
+    }
+    resolving?.let { thread ->
+        val solved = thread.resolved
+        ConfirmDialog(
+            title = if (solved) "Открыть обсуждение снова?" else "Отметить обсуждение решённым?",
+            text = thread.notes.firstOrNull()?.body.orEmpty().take(200),
+            confirm = if (solved) "Открыть снова" else "Решить",
+            onDismiss = { resolving = null },
+            onConfirm = { viewModel.resolve(thread.id, !solved) },
+        )
+    }
+    // Ошибка отправки видна в самой форме, остальные — отдельно: карточка могла быть и в списке, и под строкой.
+    if (form == null) {
+        talk.error?.let { message ->
+            AlertDialog(
+                onDismissRequest = viewModel.talk::clearError,
+                title = { Text("Не получилось") },
+                text = { Text(message) },
+                confirmButton = { TextButton(onClick = viewModel.talk::clearError) { Text("Понятно") } },
+            )
+        }
+    }
 }
+
+/** Куда отправить текст: в обсуждение, к строке или, если ничего не задано, ко всему MR. */
+@Serializable
+private data class CommentTarget(
+    val position: GlPosition? = null,
+    val discussion: String? = null,
+    val quote: String? = null,
+)
+
+private const val MAX_THREADS = 500
 
 @Composable
 private fun Overview(viewModel: MrViewModel, state: LoadState<MrDetails>, padding: PaddingValues) {
@@ -88,7 +195,7 @@ private fun Overview(viewModel: MrViewModel, state: LoadState<MrDetails>, paddin
     ) {
         state.data?.let { details ->
             item(key = "summary") { Summary(details) }
-            item(key = "approval") { ApprovalBlock(viewModel, details) }
+            item(key = "actions") { MrActions(viewModel, details) }
             details.mr.description?.takeIf { it.isNotBlank() }?.let { text ->
                 item(key = "description") {
                     SelectionContainer { Text(text, style = MaterialTheme.typography.bodyMedium) }
@@ -118,59 +225,5 @@ private fun Summary(details: MrDetails) {
         Muted("${mr.sourceBranch} → ${mr.targetBranch}")
         Muted("${mr.author?.name ?: "—"} · обновлён ${formatDate(mr.updatedAt)}")
         if (mr.reviewers.isNotEmpty()) Muted("Ревьюеры: " + mr.reviewers.joinToString { it.name })
-    }
-}
-
-@Composable
-private fun ApprovalBlock(viewModel: MrViewModel, details: MrDetails) {
-    val action by viewModel.action.collectAsStateWithLifecycle()
-    var confirming by remember { mutableStateOf(false) }
-    val mr = details.mr
-    val approvals = details.approvals
-    val approved = approvals?.userHasApproved == true
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (approvals == null) {
-            Muted("GitLab не показал сведения об одобрениях")
-        } else {
-            val names = approvals.approvedBy.joinToString { it.user.name }
-            Text(if (names.isEmpty()) "Пока никто не одобрил" else "Одобрили: $names")
-            if (approvals.required > 0) Muted("Нужно одобрений: ${approvals.required}, осталось: ${approvals.left}")
-        }
-        val sha = mr.sha
-        if (mr.state == "opened" && approvals != null) {
-            when {
-                approved -> OutlinedButton(
-                    onClick = { confirming = true },
-                    enabled = !action.busy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (action.busy) "Отправляем…" else "Снять одобрение") }
-                !approvals.userCanApprove -> Muted("Вы не можете одобрить этот MR")
-                approvals.passwordRequired -> Muted("Проект требует пароль при одобрении: одобрите MR в браузере")
-                sha != null -> Button(
-                    onClick = { confirming = true },
-                    enabled = !action.busy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (action.busy) "Отправляем…" else "Одобрить") }
-            }
-        }
-        action.error?.let { Text(it, color = Tone.Red.color(), style = MaterialTheme.typography.bodyMedium) }
-
-        if (confirming) {
-            AlertDialog(
-                onDismissRequest = { confirming = false },
-                title = { Text(if (approved) "Снять одобрение с !${mr.iid}?" else "Одобрить !${mr.iid}?") },
-                text = {
-                    Text(if (approved) mr.title else "${mr.title}\n\nВерсия ${sha?.take(8)}, ветка ${mr.targetBranch}")
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        confirming = false
-                        if (approved) viewModel.unapprove() else sha?.let(viewModel::approve)
-                    }) { Text(if (approved) "Снять" else "Одобрить") }
-                },
-                dismissButton = { TextButton(onClick = { confirming = false }) { Text("Отмена") } },
-            )
-        }
     }
 }

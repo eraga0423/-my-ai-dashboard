@@ -49,11 +49,11 @@ class GitLabRepository(
         }
     }
 
-    // На эти запросы GitLab отвечает 401 и тогда, когда у пользователя просто нет права одобрять,
-    // поэтому токен здесь не сбрасывается.
-    suspend fun approve(project: String, iid: Long, sha: String) = api.approve(current(), project, iid, sha)
-
-    suspend fun unapprove(project: String, iid: Long) = api.unapprove(current(), project, iid)
+    /**
+     * В отличие от [read], на 401 токен не сбрасывается: так GitLab отвечает и тогда,
+     * когда у пользователя просто нет права одобрять или сливать MR.
+     */
+    suspend fun <T> write(block: suspend GitLabApi.(Session) -> T): T = api.block(current())
 
     private fun current(): Session = _session.value ?: throw ApiException(401, "GitLab не подключён")
 }
