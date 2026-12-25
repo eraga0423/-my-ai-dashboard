@@ -1,6 +1,6 @@
 # my-ai-dashboard
 
-Дашборд для управления AI Harness. Дальше здесь же планируется нативное мобильное приложение на Kotlin: дашборд и GitLab-клиент (просмотр и одобрение MR, чтение коммитов).
+Дашборд для управления AI Harness. Здесь же находится нативное Android-приложение на Kotlin. Сейчас в нём есть вход, список задач и экран задачи; дальше планируется GitLab-клиент (просмотр и одобрение MR, чтение коммитов).
 
 ## Состав
 
@@ -8,6 +8,7 @@
 - `harness-dashboard/frontend` — веб-интерфейс на React + Vite.
 - `harness-dashboard/tests` — тесты backend.
 - `harness-dashboard/deploy` — systemd unit и пример переменных окружения без значений секретов.
+- `android` — приложение на Kotlin и Jetpack Compose (Android 8.0 и новее).
 
 Backend читает данные Harness из `HARNESS_ROOT` и вызывает его скрипты. Сам Harness в этот репозиторий не входит.
 
@@ -28,6 +29,19 @@ npm ci
 npm run dev     # разработка, /api проксируется на 127.0.0.1:8090
 npm run build   # сборка в dist/
 ```
+
+## Android
+
+Нужны JDK 17 и Android SDK 36.
+
+```sh
+cd android
+export JAVA_HOME=<путь к JDK 17>
+export ANDROID_HOME=<путь к Android SDK>
+./gradlew assembleDebug testDebugUnitTest lintDebug
+```
+
+APK: `android/app/build/outputs/apk/debug/app-debug.apk`. Адрес сервера вводится при входе и должен использовать HTTPS. Debug-сборка разрешает HTTP только для локального backend: из эмулятора он доступен как `http://10.0.2.2:8090`.
 
 ## Тесты
 

@@ -25,3 +25,7 @@ local.properties
 .DS_Store
 ._*
 .idea/
+
+# Android artifacts
+*.apk
+*.aab
