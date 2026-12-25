@@ -147,8 +147,8 @@ data class EventsState(
 }
 
 /**
- * Замечает изменения, сравнивая новое состояние задач и MR с сохранённым. Работает, пока приложение открыто:
- * для push-уведомлений нужен сервер. Первая проверка только запоминает состояние.
+ * Замечает изменения, сравнивая новое состояние задач и MR с сохранённым. Проверку вызывает открытое
+ * приложение, а в фоне — WorkManager. Первая проверка только запоминает состояние.
  */
 class Events(
     private val harness: Repository,
@@ -164,7 +164,9 @@ class Events(
     private val editing = Mutex()
     private var log: EventLog? = null
 
-    suspend fun check() = checking.withLock {
+    /** Возвращает события, найденные этой проверкой. */
+    suspend fun check(): List<AppEvent> = checking.withLock {
+        val known = change { it }.events.map { it.id }.toSet()
         _state.update { it.copy(checking = true) }
         try {
             val errors = mutableMapOf<EventSource, IOException>()
@@ -181,10 +183,13 @@ class Events(
                 errors[EventSource.GitLab] = e
             }
             _state.update { it.copy(checkedAt = now(), errors = errors) }
+            change { it }.events.filter { it.id !in known }
         } finally {
             _state.update { it.copy(checking = false) }
         }
     }
+
+    suspend fun find(id: String): AppEvent? = change { it }.events.find { it.id == id }
 
     suspend fun markRead(id: String) = change { log ->
         log.copy(events = log.events.map { if (it.id == id) it.copy(read = true) else it })

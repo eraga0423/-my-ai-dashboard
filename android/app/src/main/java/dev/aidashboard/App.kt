@@ -19,16 +19,29 @@ class App : Application() {
     val gitLab by lazy { GitLabRepository(SessionStore(this, "gitlab"), GitLabApi(), CompareBases(this)) }
     val events by lazy { Events(repository, gitLab, File(filesDir, "events.json")) { statusMeta(it).label } }
 
+    val notifications by lazy { Notifications(this) }
+
+    /** Приложение на экране: уведомления тогда не нужны. */
+    @Volatile
+    var visible = false
+
+    override fun onCreate() {
+        super.onCreate()
+        notifications.resume()
+    }
+
     /** Живёт вместе с приложением: удаление событий не должно прерваться при закрытии экрана. */
     private val scope = MainScope()
 
     fun logout() {
         repository.logout()
+        notifications.clear()
         scope.launch { events.forget(EventSource.Harness) }
     }
 
     fun disconnectGitLab() {
         gitLab.disconnect()
+        notifications.clear()
         scope.launch { events.forget(EventSource.GitLab) }
     }
 }

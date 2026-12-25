@@ -1,5 +1,6 @@
 package dev.aidashboard
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -34,6 +35,7 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import dev.aidashboard.data.AppEvent
 import dev.aidashboard.data.GitLabRepository
 import dev.aidashboard.data.GitLabTarget
 import dev.aidashboard.data.GlCommit
@@ -84,17 +86,35 @@ class MainActivity : ComponentActivity() {
     /** Текст со ссылкой, которую ещё не открыли: например, сначала нужно подключить GitLab. */
     private var link by mutableStateOf<String?>(null)
 
+    /** Событие из уведомления; пустая строка — открыть весь список. */
+    private var event by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         link = if (savedInstanceState != null) savedInstanceState.getString(LINK) else linkFrom(intent)
         val app = application as App
-        setContent { AppTheme { AppRoot(app, link) { link = it } } }
+        event = if (savedInstanceState != null) null else eventFrom(intent)
+        setContent { AppTheme { AppRoot(app, link, { link = it }, event) { event = null } } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (application as App).run {
+            visible = true
+            notifications.clear()
+        }
+    }
+
+    override fun onStop() {
+        (application as App).visible = false
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         linkFrom(intent)?.let { link = it }
+        eventFrom(intent)?.let { event = it }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -112,14 +132,29 @@ class MainActivity : ComponentActivity() {
         }?.take(MAX_LINK_TEXT)
     }
 
-    private companion object {
-        const val LINK = "link"
-        const val MAX_LINK_TEXT = 4_000
+    private fun eventFrom(intent: Intent): String? =
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) null else intent.getStringExtra(EVENT)
+
+    companion object {
+        private const val EVENT = "event"
+
+        fun eventIntent(context: Context, event: String?): Intent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(EVENT, event.orEmpty())
+
+        private const val LINK = "link"
+        private const val MAX_LINK_TEXT = 4_000
     }
 }
 
 @Composable
-private fun AppRoot(app: App, link: String?, onLink: (String?) -> Unit) {
+private fun AppRoot(
+    app: App,
+    link: String?,
+    onLink: (String?) -> Unit,
+    event: String?,
+    onEventOpened: () -> Unit,
+) {
     val repository = app.repository
     val gitLab = app.gitLab
     val nav = rememberNavController()
@@ -168,14 +203,25 @@ private fun AppRoot(app: App, link: String?, onLink: (String?) -> Unit) {
                 events = app.events,
                 harnessConnected = harnessSession != null,
                 gitLabConnected = gitLabSession != null,
-                onOpen = { event ->
-                    if (event.task != null) nav.open("task/${Uri.encode(event.task)}")
-                    if (event.project != null && event.iid != null) nav.openMr(event.project, event.iid)
-                },
+                notifications = app.notifications,
+                onOpen = { nav.openEvent(it) },
                 bottomBar = { BottomBar(nav, EVENTS) },
             )
         }
         gitLabScreens(nav, app, linkPending = link != null, onLink)
+    }
+    if (event != null) {
+        LaunchedEffect(event) {
+            nav.navigate(EVENTS) {
+                popUpTo(TASKS) { saveState = true }
+                launchSingleTop = true
+            }
+            app.events.find(event)?.let {
+                app.events.markRead(it.id)
+                nav.openEvent(it)
+            }
+            onEventOpened()
+        }
     }
     if (link != null) IncomingLink(nav, gitLab, link) { onLink(null) }
 }
@@ -462,6 +508,11 @@ private fun NavController.switchTab(route: String) = navigate(route) {
 }
 
 private fun NavController.open(route: String) = navigate(route) { launchSingleTop = true }
+
+private fun NavController.openEvent(event: AppEvent) {
+    if (event.task != null) open("task/${Uri.encode(event.task)}")
+    if (event.project != null && event.iid != null) openMr(event.project, event.iid)
+}
 
 private fun NavController.openMr(project: String, iid: Long) = open("gitlab/mr/${Uri.encode(project)}/$iid")
 

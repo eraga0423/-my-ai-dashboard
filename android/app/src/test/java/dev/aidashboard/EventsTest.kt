@@ -1,6 +1,8 @@
 package dev.aidashboard
 
+import dev.aidashboard.data.AppEvent
 import dev.aidashboard.data.EventKind
+import dev.aidashboard.data.EventSource
 import dev.aidashboard.data.GitLabTarget
 import dev.aidashboard.data.GlMergeRequest
 import dev.aidashboard.data.GlPipeline
@@ -69,5 +71,16 @@ class EventsTest {
         val watched = watchedMrs(listOf(task("a", mrs = arrayOf(url(2), url(3), url(5)))), listOf(mr(6), mr(5)), server, known)
         assertEquals(listOf(1L, 5L, 6L, 3L), watched.values.map { it.iid })
         assertEquals(GitLabTarget.MergeRequest("7", 1), watched.values.first())
+    }
+
+    @Test
+    fun `one notification covers all unread events`() {
+        fun event(id: String) = AppEvent(id, "now", EventSource.Harness, EventKind.Done, "Задача $id", "Готова")
+        assertNull(noticeFor(emptyList()))
+        assertEquals(Notice("Задача a", listOf("Готова"), "a"), noticeFor(listOf(event("a"))))
+        val many = noticeFor((1..9).map { event("$it") })!!
+        assertEquals("Новых событий: 9", many.title)
+        assertEquals(6, many.lines.size)
+        assertNull(many.event)
     }
 }
