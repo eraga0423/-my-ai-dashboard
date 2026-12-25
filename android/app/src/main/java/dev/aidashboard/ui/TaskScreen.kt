@@ -41,6 +41,7 @@ fun TaskScreen(
     viewModel: PollingViewModel<TaskDetail>,
     taskId: String,
     onBack: () -> Unit,
+    onOpenGit: () -> Unit,
     /** Возвращает false, если ссылка не относится к подключённому GitLab. */
     onOpenMr: (url: String) -> Boolean,
     /** Состояние MR из GitLab; пусто, если GitLab не подключён. */
@@ -55,6 +56,7 @@ fun TaskScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
                     }
                 },
+                actions = { TextButton(onClick = onOpenGit) { Text("Git") } },
             )
         },
     ) { padding ->

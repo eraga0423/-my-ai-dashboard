@@ -189,8 +189,10 @@ private fun FileCard(file: FileDiff, onClick: () -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Badge(file.status.letter, file.status.tone())
             Column(Modifier.weight(1f)) {
-                Text(file.path.substringAfterLast('/'), style = MaterialTheme.typography.titleSmall)
-                file.path.substringBeforeLast('/', "").takeIf { it.isNotEmpty() }?.let { Muted(it) }
+                // Новая папка в git status заканчивается косой чертой.
+                val path = file.path.trimEnd('/')
+                Text(file.path.removePrefix(path.substringBeforeLast('/', "")).removePrefix("/"), style = MaterialTheme.typography.titleSmall)
+                path.substringBeforeLast('/', "").takeIf { it.isNotEmpty() }?.let { Muted(it) }
                 if (file.status == FileStatus.Renamed) Muted("было: ${file.oldPath}")
             }
             if (file.unavailable == null) Counters(file.added, file.removed)
@@ -240,7 +242,7 @@ private fun FileScreen(
     Scaffold(
         topBar = {
             Column {
-                BackTopBar(file.path.substringAfterLast('/'), onBack) {
+                BackTopBar(file.path.trimEnd('/').substringAfterLast('/'), onBack) {
                     ViewMenu(prefs, folded) { folded = !folded }
                 }
                 Row(

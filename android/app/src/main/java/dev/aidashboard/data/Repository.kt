@@ -34,6 +34,8 @@ class Repository(private val store: SessionStore, private val api: HarnessApi) {
 
     suspend fun task(id: String): TaskDetail = authorized { api.task(it.server.toHttpUrl(), it.token, id) }
 
+    suspend fun git(id: String): GitInfo = authorized { api.git(it.server.toHttpUrl(), it.token, id) }
+
     private suspend fun <T> authorized(block: suspend (Session) -> T): T {
         val current = _session.value ?: throw ApiException(401, "Нужно войти")
         try {

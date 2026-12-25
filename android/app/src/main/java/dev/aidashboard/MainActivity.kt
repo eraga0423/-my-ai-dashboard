@@ -75,6 +75,8 @@ import dev.aidashboard.ui.RefScreen
 import dev.aidashboard.ui.RefViewModel
 import dev.aidashboard.ui.TaskScreen
 import dev.aidashboard.ui.TasksScreen
+import dev.aidashboard.ui.WorkspaceScreen
+import dev.aidashboard.ui.WorkspaceViewModel
 import kotlinx.coroutines.delay
 import java.util.UUID
 
@@ -140,11 +142,22 @@ private fun AppRoot(app: App, link: String?, onLink: (String?) -> Unit) {
                     viewModel = viewModel(key = session.key()) { PollingViewModel { repository.task(id) } },
                     taskId = id,
                     onBack = { nav.back(entry) },
+                    onOpenGit = { nav.open("task/${Uri.encode(id)}/git") },
                     onOpenMr = { url ->
                         val result = gitLab.session.value?.let { parseGitLabLink(url, it.server) }
                         (result as? LinkResult.Open)?.let { nav.open(it.target.route()) } != null
                     },
                     mrStatus = { mr -> MrStatus(gitLab, mr) },
+                )
+            }
+        }
+        composable("task/{id}/git") { entry ->
+            val id = entry.argument("id")
+            HarnessGate(nav, repository) { session ->
+                WorkspaceScreen(
+                    viewModel = viewModel(key = session.key()) { WorkspaceViewModel(repository, id) },
+                    taskId = id,
+                    onBack = { nav.back(entry) },
                 )
             }
         }
