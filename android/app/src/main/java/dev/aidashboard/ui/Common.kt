@@ -65,6 +65,14 @@ fun TestsLine(tests: TestsSummary) {
     )
 }
 
+@Composable
+fun PollWhileVisible(viewModel: PollingViewModel<*>) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewModel, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.poll() }
+    }
+}
+
 /** Список с автообновлением, пока экран виден. */
 @Composable
 fun <T : Any> PollingList(
@@ -73,10 +81,7 @@ fun <T : Any> PollingList(
     content: LazyListScope.(T) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(viewModel, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.poll() }
-    }
+    PollWhileVisible(viewModel)
     RefreshableList(
         loading = state.data == null && state.error == null,
         refreshing = state.refreshing,

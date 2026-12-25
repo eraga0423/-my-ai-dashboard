@@ -12,7 +12,25 @@ data class GlProject(
     @SerialName("name_with_namespace") val name: String = "",
     @SerialName("path_with_namespace") val path: String,
     @SerialName("last_activity_at") val lastActivityAt: String? = null,
+    @SerialName("default_branch") val defaultBranch: String? = null,
+    @SerialName("web_url") val webUrl: String? = null,
 )
+
+@Serializable
+data class GlBranch(
+    val name: String,
+    /** Слита в основную ветку проекта. */
+    val merged: Boolean = false,
+    val protected: Boolean = false,
+    val default: Boolean = false,
+    val commit: GlCommit? = null,
+)
+
+@Serializable
+data class GlTag(val name: String, val commit: GlCommit? = null, val release: GlRelease? = null)
+
+@Serializable
+data class GlRelease(@SerialName("tag_name") val tag: String = "")
 
 @Serializable
 data class GlMergeRequest(
@@ -39,9 +57,6 @@ data class GlMergeRequest(
 data class GlReferences(val full: String = "")
 
 @Serializable
-data class GlPipeline(val status: String = "")
-
-@Serializable
 data class GlApprovals(
     @SerialName("approvals_required") val required: Int = 0,
     @SerialName("approvals_left") val left: Int = 0,
@@ -62,6 +77,8 @@ data class GlCommit(
     val message: String = "",
     @SerialName("author_name") val authorName: String = "",
     @SerialName("authored_date") val authoredDate: String? = null,
+    @SerialName("committed_date") val committedDate: String? = null,
+    @SerialName("last_pipeline") val lastPipeline: GlPipeline? = null,
     @SerialName("web_url") val webUrl: String? = null,
 )
 
@@ -76,6 +93,17 @@ data class GlDiff(
     val collapsed: Boolean = false,
     @SerialName("too_large") val tooLarge: Boolean = false,
 )
+
+@Serializable
+data class GlCompare(
+    val diffs: List<GlDiff> = emptyList(),
+    @SerialName("compare_timeout") val timeout: Boolean = false,
+)
+
+/** [capped] — коммитов не меньше [value], точное число не считалось. */
+data class CommitCount(val value: Int, val capped: Boolean = false) {
+    override fun toString() = if (capped) "$value+" else "$value"
+}
 
 @Serializable
 data class ApproveRequest(val sha: String)

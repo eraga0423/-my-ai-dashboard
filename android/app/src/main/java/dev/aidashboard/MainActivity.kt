@@ -31,7 +31,10 @@ import dev.aidashboard.data.GitLabRepository
 import dev.aidashboard.data.GitLabTarget
 import dev.aidashboard.data.GlCommit
 import dev.aidashboard.data.LinkResult
+import dev.aidashboard.data.GlPipeline
 import dev.aidashboard.data.MrTab
+import dev.aidashboard.data.ProjectTab
+import dev.aidashboard.data.RefTab
 import dev.aidashboard.data.Repository
 import dev.aidashboard.data.Session
 import dev.aidashboard.data.parseGitLabLink
@@ -42,16 +45,22 @@ import dev.aidashboard.ui.ConnectViewModel
 import dev.aidashboard.ui.GitLabConnectScreen
 import dev.aidashboard.ui.GitLabHomeScreen
 import dev.aidashboard.ui.GitLabHomeViewModel
+import dev.aidashboard.ui.JobScreen
 import dev.aidashboard.ui.LinkProblemDialog
 import dev.aidashboard.ui.LoginScreen
 import dev.aidashboard.ui.LoginViewModel
 import dev.aidashboard.ui.MrScreen
 import dev.aidashboard.ui.MrViewModel
+import dev.aidashboard.ui.PipelineScreen
 import dev.aidashboard.ui.PollingViewModel
 import dev.aidashboard.ui.ProjectScreen
 import dev.aidashboard.ui.ProjectViewModel
+import dev.aidashboard.ui.RefScreen
+import dev.aidashboard.ui.RefViewModel
 import dev.aidashboard.ui.TaskScreen
 import dev.aidashboard.ui.TasksScreen
+import dev.aidashboard.ui.jobViewModel
+import dev.aidashboard.ui.pipelineViewModel
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
@@ -99,7 +108,7 @@ private fun AppRoot(repository: Repository, gitLab: GitLabRepository, link: Stri
         composable(TASKS) {
             HarnessGate(nav, repository) { session ->
                 TasksScreen(
-                    viewModel = viewModel(key = session.key()) { PollingViewModel(repository::tasks) },
+                    viewModel = viewModel(key = session.key()) { PollingViewModel(load = repository::tasks) },
                     onOpen = { id -> nav.open("task/$id") },
                     onLogout = repository::logout,
                     bottomBar = { BottomBar(nav, TASKS) },
@@ -149,8 +158,12 @@ private fun IncomingLink(nav: NavController, gitLab: GitLabRepository, link: Str
 private fun GitLabTarget.route(): String {
     val id = Uri.encode(project)
     return when (this) {
-        is GitLabTarget.Project -> "gitlab/project/$id/$id"
-        is GitLabTarget.Ref -> "gitlab/project/$id/$id?ref=${Uri.encode(path)}"
+        is GitLabTarget.Project -> "gitlab/project/$id/$id?tab=${tab.name}"
+        is GitLabTarget.Ref -> "gitlab/ref/$id?path=${Uri.encode(path)}&tab=${tab.name}"
+        is GitLabTarget.Compare ->
+            "gitlab/ref/$id?path=${Uri.encode(head)}&base=${Uri.encode(base)}&tab=${RefTab.Overview.name}"
+        is GitLabTarget.Pipeline -> "gitlab/pipeline/$id/${this.id}"
+        is GitLabTarget.Job -> "gitlab/job/$id/${this.id}"
         is GitLabTarget.MergeRequest -> "gitlab/mr/$id/$iid?tab=${tab.name}"
         is GitLabTarget.Commit -> "gitlab/commit/$id/$sha"
     }
@@ -178,17 +191,61 @@ private fun NavGraphBuilder.gitLabScreens(
             )
         }
     }
-    composable("gitlab/project/{project}/{title}?ref={ref}") { entry ->
+    composable("gitlab/project/{project}/{title}?tab={tab}") { entry ->
         val project = entry.argument("project")
-        val ref = entry.argument("ref").ifEmpty { null }
         GitLabGate(nav, gitLab, linkPending) { session ->
             ProjectScreen(
-                viewModel = viewModel(key = session.key()) { ProjectViewModel(gitLab, project, ref) },
+                viewModel = viewModel(key = session.key()) { ProjectViewModel(gitLab, project) },
                 title = entry.argument("title"),
-                showCommits = ref != null,
+                initialTab = entry.tab(ProjectTab.MergeRequests),
                 onBack = { nav.back(entry) },
                 onOpenMr = { nav.openMr(project, it.iid) },
+                onOpenBranch = { nav.openRef(project, it.name) },
+                onOpenTag = { nav.openRef(project, it.name) },
                 onOpenCommit = { nav.openCommit(project, it) },
+                onOpenPipeline = { nav.openPipeline(entry, project, it) },
+            )
+        }
+    }
+    // name — точное имя ветки или тега, path — путь из ссылки, где за именем может идти файл.
+    composable("gitlab/ref/{project}?name={name}&path={path}&base={base}&tab={tab}") { entry ->
+        val project = entry.argument("project")
+        val name = entry.argument("name")
+        val ref = name.ifEmpty { entry.argument("path") }
+        GitLabGate(nav, gitLab, linkPending) { session ->
+            RefScreen(
+                viewModel = viewModel(key = session.key()) {
+                    RefViewModel(gitLab, project, ref, exact = name.isNotEmpty(), entry.argument("base").ifEmpty { null })
+                },
+                title = ref,
+                initialTab = entry.tab(RefTab.Overview),
+                onBack = { nav.back(entry) },
+                onOpenCommit = { nav.openCommit(project, it) },
+                onOpenMr = { nav.openMr(project, it.iid) },
+                onOpenPipeline = { nav.openPipeline(entry, project, it) },
+            )
+        }
+    }
+    composable("gitlab/pipeline/{project}/{id}") { entry ->
+        val project = entry.argument("project")
+        val id = entry.argument("id").toLong()
+        GitLabGate(nav, gitLab, linkPending) { session ->
+            PipelineScreen(
+                viewModel = viewModel(key = session.key()) { pipelineViewModel(gitLab, project, id) },
+                id = id,
+                onBack = { nav.back(entry) },
+                onOpenJob = { nav.open("gitlab/job/${Uri.encode(project)}/${it.id}") },
+                onOpenPipeline = { nav.openPipeline(entry, project, it) },
+            )
+        }
+    }
+    composable("gitlab/job/{project}/{id}") { entry ->
+        val id = entry.argument("id").toLong()
+        GitLabGate(nav, gitLab, linkPending) { session ->
+            JobScreen(
+                viewModel = viewModel(key = session.key()) { jobViewModel(gitLab, entry.argument("project"), id) },
+                id = id,
+                onBack = { nav.back(entry) },
             )
         }
     }
@@ -199,19 +256,22 @@ private fun NavGraphBuilder.gitLabScreens(
             MrScreen(
                 viewModel = viewModel(key = session.key()) { MrViewModel(gitLab, project, iid) },
                 iid = iid,
-                initialTab = MrTab.entries.find { it.name == entry.argument("tab") } ?: MrTab.Overview,
+                initialTab = entry.tab(MrTab.Overview),
                 onBack = { nav.back(entry) },
                 onOpenCommit = { nav.openCommit(project, it) },
+                onOpenPipeline = { nav.openPipeline(entry, project, it) },
             )
         }
     }
     composable("gitlab/commit/{project}/{sha}") { entry ->
+        val project = entry.argument("project")
         val sha = entry.argument("sha")
         GitLabGate(nav, gitLab, linkPending) { session ->
             CommitScreen(
-                viewModel = viewModel(key = session.key()) { CommitViewModel(gitLab, entry.argument("project"), sha) },
+                viewModel = viewModel(key = session.key()) { CommitViewModel(gitLab, project, sha) },
                 title = sha.take(8),
                 onBack = { nav.back(entry) },
+                onOpenPipeline = { nav.openPipeline(entry, project, it) },
             )
         }
     }
@@ -271,6 +331,9 @@ private fun Session.key() = "${hashCode()}"
 
 private fun NavBackStackEntry.argument(name: String) = arguments?.getString(name).orEmpty()
 
+private inline fun <reified T : Enum<T>> NavBackStackEntry.tab(default: T): T =
+    enumValues<T>().find { it.name == argument("tab") } ?: default
+
 /** Повторное нажатие во время анимации не должно закрыть ещё и предыдущий экран. */
 private fun NavController.back(from: NavBackStackEntry) {
     if (currentBackStackEntry == from) popBackStack()
@@ -288,3 +351,15 @@ private fun NavController.openMr(project: String, iid: Long) = open("gitlab/mr/$
 
 private fun NavController.openCommit(project: String, commit: GlCommit) =
     open("gitlab/commit/${Uri.encode(project)}/${commit.id}")
+
+private fun NavController.openRef(project: String, name: String) =
+    open("gitlab/ref/${Uri.encode(project)}?name=${Uri.encode(name)}")
+
+/**
+ * Пайплайн может открываться поверх другого пайплайна, поэтому launchSingleTop здесь не подходит,
+ * а от двойного нажатия защищает проверка текущего экрана. У MR из форка пайплайн живёт в другом проекте.
+ */
+private fun NavController.openPipeline(from: NavBackStackEntry, project: String, pipeline: GlPipeline) {
+    if (currentBackStackEntry != from) return
+    navigate("gitlab/pipeline/${Uri.encode(pipeline.projectId?.toString() ?: project)}/${pipeline.id}")
+}

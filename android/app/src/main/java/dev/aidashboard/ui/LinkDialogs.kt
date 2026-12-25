@@ -30,7 +30,7 @@ fun PasteLinkDialog(onOpen: (String) -> Unit, onDismiss: () -> Unit) {
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
-                    label = { Text("MR, коммит, ветка или проект") },
+                    label = { Text("MR, ветка, коммит, пайплайн или проект") },
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -50,11 +50,7 @@ fun LinkProblemDialog(problem: LinkResult, onDismiss: () -> Unit) {
     val openInBrowser = rememberBrowser()
     val (message, url) = when (problem) {
         is LinkResult.Open -> return
-        is LinkResult.NoScreen -> if (problem.pipeline) {
-            "Экрана для CI/CD в приложении пока нет." to problem.url
-        } else {
-            "Для этой страницы GitLab нет экрана в приложении." to problem.url
-        }
+        is LinkResult.NoScreen -> "Для этой страницы GitLab нет экрана в приложении." to problem.url
         is LinkResult.OtherServer -> "Ссылка ведёт на ${problem.host}, а подключён другой GitLab." to problem.url
         LinkResult.NotFound -> "В тексте нет ссылки на GitLab." to null
     }

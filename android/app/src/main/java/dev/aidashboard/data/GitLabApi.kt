@@ -3,6 +3,7 @@ package dev.aidashboard.data
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -10,7 +11,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
-data class Page<T>(val items: List<T>, val next: Int?)
+/** [total] известен не для всех списков. */
+data class Page<T>(val items: List<T>, val next: Int?, val total: Int? = null)
 
 enum class MrFilter { Review, Assigned, Mine }
 
@@ -37,6 +39,85 @@ class GitLabApi(private val client: OkHttpClient = httpClient) {
             "order_by" to "last_activity_at",
         ),
     )
+
+    suspend fun project(session: Session, project: String): GlProject =
+        get(session, GlProject.serializer(), "projects", project)
+
+    suspend fun branches(session: Session, project: String, search: String, page: Int): Page<GlBranch> = page(
+        session, GlBranch.serializer(), page, "projects", project, "repository", "branches",
+        query = arrayOf("sort" to "updated_desc") + searchQuery(search),
+    )
+
+    suspend fun tags(session: Session, project: String, search: String, page: Int): Page<GlTag> = page(
+        session, GlTag.serializer(), page, "projects", project, "repository", "tags",
+        query = arrayOf("order_by" to "updated", "sort" to "desc") + searchQuery(search),
+    )
+
+    /** Коммиты, которые есть в [to], но которых нет в [from]. */
+    suspend fun commitsBetween(session: Session, project: String, from: String, to: String, page: Int): Page<GlCommit> =
+        projectCommits(session, project, "$from..$to", page)
+
+    suspend fun countCommits(session: Session, project: String, from: String, to: String): CommitCount {
+        val (commits, complete) = all(MAX_COUNT_PAGES) { page ->
+            page(
+                session, GlCommit.serializer(), page, "projects", project, "repository", "commits",
+                query = arrayOf("ref_name" to "$from..$to"), perPage = MAX_PER_PAGE,
+            )
+        }
+        return CommitCount(commits.size, capped = !complete)
+    }
+
+    /** null — у версий нет общей истории. */
+    suspend fun mergeBase(session: Session, project: String, a: String, b: String): GlCommit? = try {
+        val path = arrayOf("projects", project, "repository", "merge_base")
+        val request = request(session, path, arrayOf("refs[]" to a, "refs[]" to b))
+        client.fetch(request.build(), GlCommit.serializer().nullable).data
+    } catch (e: ApiException) {
+        if (e.code == 404) null else throw e
+    }
+
+    /** Изменения [to] относительно общего предка с [from], как в MR. GitLab отдаёт их одним ответом. */
+    suspend fun compareDiffs(session: Session, project: String, from: String, to: String): Page<GlDiff> {
+        val path = arrayOf("projects", project, "repository", "compare")
+        val request = request(session, path, arrayOf("from" to from, "to" to to, "straight" to "false"))
+        val compare = client.fetch(request.build(), GlCompare.serializer()).data
+        if (compare.timeout) throw DataException("GitLab не успел сравнить версии: изменений слишком много")
+        return Page(compare.diffs, null)
+    }
+
+    suspend fun openMergeRequestsFrom(session: Session, project: String, branch: String): List<GlMergeRequest> = page(
+        session, GlMergeRequest.serializer(), 1, "projects", project, "merge_requests",
+        query = OPENED + ("source_branch" to branch),
+    ).items
+
+    /** Без [ref] и [status] — все пайплайны проекта, новые сначала. */
+    suspend fun pipelines(session: Session, project: String, ref: String?, status: String?, page: Int): Page<GlPipeline> =
+        page(
+            session, GlPipeline.serializer(), page, "projects", project, "pipelines",
+            query = listOfNotNull(ref?.let { "ref" to it }, status?.let { "status" to it }).toTypedArray(),
+        )
+
+    suspend fun mrPipelines(session: Session, project: String, iid: Long, page: Int): Page<GlPipeline> =
+        page(session, GlPipeline.serializer(), page, "projects", project, "merge_requests", "$iid", "pipelines")
+
+    suspend fun pipeline(session: Session, project: String, id: Long): GlPipeline =
+        get(session, GlPipeline.serializer(), "projects", project, "pipelines", "$id")
+
+    /** Задачи со всеми попытками; второе значение — false, если список обрезан. */
+    suspend fun pipelineJobs(session: Session, project: String, id: Long, triggers: Boolean): Pair<List<GlJob>, Boolean> =
+        all(MAX_JOB_PAGES) { page ->
+            page(
+                session, GlJob.serializer(), page, "projects", project, "pipelines", "$id",
+                if (triggers) "bridges" else "jobs",
+                query = arrayOf("include_retried" to "true"), perPage = MAX_PER_PAGE,
+            )
+        }
+
+    suspend fun job(session: Session, project: String, id: Long): GlJob =
+        get(session, GlJob.serializer(), "projects", project, "jobs", "$id")
+
+    suspend fun jobLog(session: Session, project: String, id: Long): Tail =
+        client.fetchTail(request(session, arrayOf("projects", project, "jobs", "$id", "trace")).build(), MAX_LOG_BYTES)
 
     suspend fun projectMergeRequests(session: Session, project: String, page: Int): Page<GlMergeRequest> =
         page(session, GlMergeRequest.serializer(), page, "projects", project, "merge_requests", query = OPENED)
@@ -106,11 +187,27 @@ class GitLabApi(private val client: OkHttpClient = httpClient) {
         page: Int,
         vararg path: String,
         query: Array<out Pair<String, String>> = emptyArray(),
+        perPage: Int = PER_PAGE,
     ): Page<T> {
-        val request = request(session, path, arrayOf(*query, "page" to "$page", "per_page" to "$PER_PAGE"))
+        val request = request(session, path, arrayOf(*query, "page" to "$page", "per_page" to "$perPage"))
         val reply = client.fetch(request.build(), ListSerializer(type))
-        return Page(reply.data, reply.headers["x-next-page"]?.toIntOrNull())
+        return Page(reply.data, reply.headers["x-next-page"]?.toIntOrNull(), reply.headers["x-total"]?.toIntOrNull())
     }
+
+    /** Загружает не больше [maxPages] страниц; второе значение — true, если это весь список. */
+    private suspend fun <T> all(maxPages: Int, load: suspend (Int) -> Page<T>): Pair<List<T>, Boolean> {
+        val items = mutableListOf<T>()
+        var next: Int? = 1
+        repeat(maxPages) {
+            val page = load(next ?: return items to true)
+            items += page.items
+            next = page.next
+        }
+        return items to (next == null)
+    }
+
+    private fun searchQuery(search: String): Array<Pair<String, String>> =
+        if (search.isBlank()) emptyArray() else arrayOf("search" to search.trim())
 
     private fun request(
         session: Session,
@@ -127,6 +224,10 @@ class GitLabApi(private val client: OkHttpClient = httpClient) {
     private companion object {
         const val PER_PAGE = 30
         const val MAX_REF_PARTS = 8
+        const val MAX_PER_PAGE = 100
+        const val MAX_COUNT_PAGES = 5
+        const val MAX_JOB_PAGES = 5
+        const val MAX_LOG_BYTES = 2L * 1024 * 1024
         val OPENED = arrayOf("state" to "opened", "order_by" to "updated_at")
     }
 }

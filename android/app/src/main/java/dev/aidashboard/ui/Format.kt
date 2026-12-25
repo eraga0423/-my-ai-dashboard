@@ -2,6 +2,7 @@ package dev.aidashboard.ui
 
 import java.time.DateTimeException
 import java.time.OffsetDateTime
+import java.time.Year
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -36,11 +37,14 @@ fun statusMeta(status: String): StatusMeta = when (status) {
 fun runnerLabel(runner: String?): String = if (runner == "claude") "Claude Code" else "Codex"
 
 private val DATE_FORMAT = DateTimeFormatter.ofPattern("dd.MM HH:mm")
+private val OLD_DATE_FORMAT = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
 
-fun formatDate(iso: String?, zone: ZoneId = ZoneId.systemDefault()): String {
+/** Год показывается, только если он не текущий. */
+fun formatDate(iso: String?, zone: ZoneId = ZoneId.systemDefault(), year: Int = Year.now(zone).value): String {
     if (iso.isNullOrBlank()) return "—"
     return try {
-        OffsetDateTime.parse(iso).atZoneSameInstant(zone).format(DATE_FORMAT)
+        val date = OffsetDateTime.parse(iso).atZoneSameInstant(zone)
+        date.format(if (date.year == year) DATE_FORMAT else OLD_DATE_FORMAT)
     } catch (_: DateTimeException) {
         iso
     }

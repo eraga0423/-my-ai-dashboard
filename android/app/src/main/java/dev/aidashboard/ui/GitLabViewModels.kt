@@ -7,13 +7,17 @@ import dev.aidashboard.data.ApiException
 import dev.aidashboard.data.FileDiff
 import dev.aidashboard.data.GitLabRepository
 import dev.aidashboard.data.GlApprovals
+import dev.aidashboard.data.GlBranch
 import dev.aidashboard.data.GlCommit
 import dev.aidashboard.data.GlDiff
 import dev.aidashboard.data.GlMergeRequest
+import dev.aidashboard.data.GlPipeline
+import dev.aidashboard.data.GlTag
 import dev.aidashboard.data.MrFilter
 import dev.aidashboard.data.Page
 import dev.aidashboard.data.parseServerUrl
 import dev.aidashboard.data.toFileDiff
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,23 +74,28 @@ class GitLabHomeViewModel(repository: GitLabRepository) : ViewModel() {
     val projects = PagedLoader(viewModelScope, { it.id }) { page -> repository.read { projects(it, page) } }
 }
 
-/** [refPath] — ветка или тег из ссылки; null означает основную ветку. */
-class ProjectViewModel(repository: GitLabRepository, project: String, refPath: String?) : ViewModel() {
-    private val _ref = MutableStateFlow<String?>(null)
-    val ref: StateFlow<String?> = _ref
-
+class ProjectViewModel(repository: GitLabRepository, project: String) : ViewModel() {
     val mergeRequests = PagedLoader(viewModelScope, GlMergeRequest::id) { page ->
         repository.read { projectMergeRequests(it, project, page) }
     }
     val commits = PagedLoader(viewModelScope, GlCommit::id) { page ->
-        repository.read { session ->
-            if (refPath != null && _ref.value == null) _ref.value = resolveRef(session, project, refPath)
-            projectCommits(session, project, _ref.value, page)
-        }
+        repository.read { projectCommits(it, project, null, page) }
+    }
+    val branches = branchLoader(viewModelScope, repository, project)
+    val tags = QueryLoader(viewModelScope, "", GlTag::name) { search, page ->
+        repository.read { tags(it, project, search, page) }
+    }
+
+    /** Условие — статус пайплайна в GitLab, null означает все. */
+    val pipelines = QueryLoader<String?, GlPipeline>(viewModelScope, null, GlPipeline::id) { status, page ->
+        repository.read { pipelines(it, project, null, status, page) }
     }
 }
 
-private suspend fun Page<GlDiff>.parsed(): Page<FileDiff> =
+fun branchLoader(scope: CoroutineScope, repository: GitLabRepository, project: String) =
+    QueryLoader(scope, "", GlBranch::name) { search, page -> repository.read { branches(it, project, search, page) } }
+
+suspend fun Page<GlDiff>.parsed(): Page<FileDiff> =
     withContext(Dispatchers.Default) { Page(items.map(GlDiff::toFileDiff), next) }
 
 class CommitViewModel(private val repository: GitLabRepository, private val project: String, private val sha: String) :
@@ -139,6 +148,10 @@ class MrViewModel(
         repository.read { mrDiffs(it, project, iid, page) }.parsed()
     }
 
+    val pipelines = PagedLoader(viewModelScope, GlPipeline::id) { page ->
+        repository.read { mrPipelines(it, project, iid, page) }
+    }
+
     init {
         viewModelScope.launch { load() }
     }
@@ -150,7 +163,7 @@ class MrViewModel(
         viewModelScope.launch {
             // Сначала версия MR, потом изменения: иначе можно одобрить то, чего не было на экране.
             load()
-            listOf(commits, diffs).filter { it.state.value.loaded }.forEach { it.refresh() }
+            listOf(commits, diffs, pipelines).filter { it.state.value.loaded }.forEach { it.refresh() }
         }
     }
 

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.aidashboard.BuildConfig
 import dev.aidashboard.data.ApiException
+import dev.aidashboard.data.DataException
 import dev.aidashboard.data.Repository
 import dev.aidashboard.data.parseServerUrl
 import kotlinx.coroutines.delay
@@ -17,7 +18,13 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
 fun errorText(e: IOException): String = when (e) {
-    is ApiException -> if (e.code == 404) "Не найдено или нет доступа" else "Ошибка сервера: ${e.message}"
+    is ApiException -> when (e.code) {
+        403 -> "Нет доступа: ${e.message}"
+        404 -> "Не найдено или нет доступа"
+        429 -> "Слишком много запросов. Подождите минуту и повторите."
+        else -> "Ошибка сервера: ${e.message}"
+    }
+    is DataException -> e.message.orEmpty()
     is UnknownHostException -> "Сервер не найден. Проверьте адрес и интернет."
     is SocketTimeoutException -> "Сервер не ответил вовремя"
     is SSLException -> "Не удалось установить защищённое соединение"
@@ -57,8 +64,11 @@ class LoginViewModel(private val repository: Repository) : ViewModel() {
 
 data class LoadState<T>(val data: T? = null, val error: String? = null, val refreshing: Boolean = false)
 
-/** Загружает данные экрана и обновляет их, пока экран виден. */
-class PollingViewModel<T : Any>(private val load: suspend () -> T) : ViewModel() {
+/** Загружает данные экрана и обновляет их, пока экран виден и [active] допускает изменения. */
+class PollingViewModel<T : Any>(
+    private val active: (T) -> Boolean = { true },
+    private val load: suspend () -> T,
+) : ViewModel() {
     private val _state = MutableStateFlow(LoadState<T>())
     val state: StateFlow<LoadState<T>> = _state
 
@@ -70,7 +80,7 @@ class PollingViewModel<T : Any>(private val load: suspend () -> T) : ViewModel()
 
     suspend fun poll() {
         while (true) {
-            loadOnce()
+            if (_state.value.data?.let(active) != false) loadOnce()
             delay(POLL_INTERVAL_MS)
         }
     }

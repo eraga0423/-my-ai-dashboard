@@ -11,8 +11,9 @@ class FormatTest {
     @Test
     fun `dates are shown in local zone`() {
         val zone = ZoneId.of("Asia/Almaty")
-        assertEquals("25.12 04:30", formatDate("2026-12-24T23:30:00+00:00", zone))
-        assertEquals("25.12 04:30", formatDate("2026-12-24T23:30:00.123456Z", zone))
+        assertEquals("25.12 04:30", formatDate("2026-12-24T23:30:00+00:00", zone, 2026))
+        assertEquals("25.12 04:30", formatDate("2026-12-24T23:30:00.123456Z", zone, 2026))
+        assertEquals("25.12.2026 04:30", formatDate("2026-12-24T23:30:00Z", zone, 2027))
         assertEquals("—", formatDate(null, zone))
         assertEquals("скоро", formatDate("скоро", zone))
     }

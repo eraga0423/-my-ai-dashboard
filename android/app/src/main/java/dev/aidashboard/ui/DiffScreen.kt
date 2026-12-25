@@ -23,7 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
@@ -34,7 +33,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -132,20 +130,7 @@ fun FileList(
         }
         if (files.size > SEARCH_FROM || more) {
             item(key = "files-search") {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = { Text(if (more) "Поиск по загруженным файлам" else "Поиск по файлам") },
-                    singleLine = true,
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Default.Clear, contentDescription = "Очистить поиск")
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                SearchField(query, if (more) "Поиск по загруженным файлам" else "Поиск по файлам") { query = it }
             }
         }
         val found = files.filter { it.path.contains(query.trim(), ignoreCase = true) }
@@ -299,7 +284,7 @@ private fun codeWidth(lines: List<DiffLine>, digits: Int, style: TextStyle) = wi
 }
 
 @Composable
-private fun BarButton(icon: ImageVector, label: String, onClick: (() -> Unit)?) {
+fun BarButton(icon: ImageVector, label: String, onClick: (() -> Unit)?) {
     IconButton(onClick = { onClick?.invoke() }, enabled = onClick != null) { Icon(icon, contentDescription = label) }
 }
 
@@ -318,17 +303,22 @@ private fun ViewMenu(prefs: DiffPrefs, folded: Boolean, onFold: () -> Unit) {
             onClick = onFold,
             trailingIcon = { Checkbox(folded, onCheckedChange = null) },
         )
-        DropdownMenuItem(
-            text = { Text("Крупнее шрифт") },
-            onClick = { prefs.resize(1) },
-            enabled = prefs.fontSize < DiffPrefs.FONT_SIZES.last,
-        )
-        DropdownMenuItem(
-            text = { Text("Мельче шрифт") },
-            onClick = { prefs.resize(-1) },
-            enabled = prefs.fontSize > DiffPrefs.FONT_SIZES.first,
-        )
+        FontItems(prefs)
     }
+}
+
+@Composable
+fun FontItems(prefs: DiffPrefs) {
+    DropdownMenuItem(
+        text = { Text("Крупнее шрифт") },
+        onClick = { prefs.resize(1) },
+        enabled = prefs.fontSize < DiffPrefs.FONT_SIZES.last,
+    )
+    DropdownMenuItem(
+        text = { Text("Мельче шрифт") },
+        onClick = { prefs.resize(-1) },
+        enabled = prefs.fontSize > DiffPrefs.FONT_SIZES.first,
+    )
 }
 
 @Composable
@@ -352,7 +342,7 @@ private fun displayText(text: String): String {
     return shown.replace("\t", "    ").removeSuffix("\r")
 }
 
-private fun codeStyle(size: Int) =
+fun codeStyle(size: Int) =
     TextStyle(fontFamily = FontFamily.Monospace, fontSize = size.sp, lineHeight = (size * 1.45f).sp)
 
 @Composable

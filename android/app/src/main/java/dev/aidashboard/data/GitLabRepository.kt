@@ -4,7 +4,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import okhttp3.HttpUrl
 
-class GitLabRepository(private val store: SessionStore, private val api: GitLabApi) {
+class GitLabRepository(
+    private val store: SessionStore,
+    private val api: GitLabApi,
+    val compareBases: CompareBases,
+) {
     private val _session = MutableStateFlow(store.load())
     val session: StateFlow<Session?> = _session
 
@@ -17,6 +21,8 @@ class GitLabRepository(private val store: SessionStore, private val api: GitLabA
     suspend fun connect(server: HttpUrl, token: String) {
         val user = api.user(server, token)
         val session = Session(server.toString(), user.username, token)
+        // ID проектов на другом сервере означают другие проекты.
+        if (session.server != store.lastServer) compareBases.clear()
         store.save(session)
         tokenRejected = false
         _session.value = session
@@ -24,6 +30,7 @@ class GitLabRepository(private val store: SessionStore, private val api: GitLabA
 
     fun disconnect() {
         store.clearToken()
+        compareBases.clear()
         tokenRejected = false
         _session.value = null
     }

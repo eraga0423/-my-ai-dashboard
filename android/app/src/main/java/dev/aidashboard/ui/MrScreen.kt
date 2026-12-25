@@ -24,9 +24,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aidashboard.data.GlCommit
+import dev.aidashboard.data.GlPipeline
 import dev.aidashboard.data.MrTab
 
-private val MR_TABS = listOf(MrTab.Overview to "Обзор", MrTab.Changes to "Изменения", MrTab.Commits to "Коммиты")
+private val MR_TABS = listOf(
+    MrTab.Overview to "Обзор",
+    MrTab.Changes to "Изменения",
+    MrTab.Commits to "Коммиты",
+    MrTab.Pipelines to "Пайплайны",
+)
 
 @Composable
 fun MrScreen(
@@ -35,6 +41,7 @@ fun MrScreen(
     initialTab: MrTab,
     onBack: () -> Unit,
     onOpenCommit: (GlCommit) -> Unit,
+    onOpenPipeline: (GlPipeline) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(initialTab) }
@@ -58,6 +65,13 @@ fun MrScreen(
                 MrTab.Commits -> PagedList(viewModel.commits, padding, "Коммитов нет", viewModel::refresh) {
                     commitItems(it, onOpenCommit)
                 }
+                MrTab.Pipelines -> PipelineList(
+                    loader = viewModel.pipelines,
+                    padding = padding,
+                    empty = "Пайплайнов для этого MR нет",
+                    onOpen = onOpenPipeline,
+                    onRefresh = viewModel::refresh,
+                )
             }
         }
     }

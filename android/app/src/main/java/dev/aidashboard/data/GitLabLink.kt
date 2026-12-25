@@ -3,27 +3,38 @@ package dev.aidashboard.data
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-enum class MrTab { Overview, Changes, Commits }
+enum class MrTab { Overview, Changes, Commits, Pipelines }
+
+enum class ProjectTab { MergeRequests, Commits, Branches, Tags, Pipelines }
+
+enum class RefTab { Overview, Commits, Changes, Pipelines }
 
 /** Объект GitLab, у которого есть экран в приложении. */
 sealed interface GitLabTarget {
     val project: String
 
-    data class Project(override val project: String) : GitLabTarget
+    data class Project(override val project: String, val tab: ProjectTab = ProjectTab.MergeRequests) : GitLabTarget
 
     data class MergeRequest(override val project: String, val iid: Long, val tab: MrTab = MrTab.Overview) : GitLabTarget
 
     data class Commit(override val project: String, val sha: String) : GitLabTarget
 
     /** [path] — имя ветки или тега, за которым в ссылке может идти путь к файлу. */
-    data class Ref(override val project: String, val path: String) : GitLabTarget
+    data class Ref(override val project: String, val path: String, val tab: RefTab = RefTab.Commits) : GitLabTarget
+
+    /** Изменения [head] относительно общего предка с [base]. */
+    data class Compare(override val project: String, val base: String, val head: String) : GitLabTarget
+
+    data class Pipeline(override val project: String, val id: Long) : GitLabTarget
+
+    data class Job(override val project: String, val id: Long) : GitLabTarget
 }
 
 sealed interface LinkResult {
     data class Open(val target: GitLabTarget) : LinkResult
 
     /** Ссылка на подключённый GitLab, но экрана для такого объекта нет. */
-    data class NoScreen(val url: String, val pipeline: Boolean) : LinkResult
+    data class NoScreen(val url: String) : LinkResult
 
     data class OtherServer(val url: String, val host: String) : LinkResult
 
@@ -47,8 +58,7 @@ fun parseGitLabLink(text: String, server: String): LinkResult {
         .ifEmpty { listOfNotNull(bareUrl(text, base)) }
     val url = urls.firstOrNull { it.sameServer(base) }
         ?: return urls.firstOrNull()?.let { LinkResult.OtherServer("$it", it.host) } ?: LinkResult.NotFound
-    return parseTarget(url)?.let(LinkResult::Open)
-        ?: LinkResult.NoScreen("$url", pipeline = "pipelines" in url.pathSegments || "jobs" in url.pathSegments)
+    return parseTarget(url)?.let(LinkResult::Open) ?: LinkResult.NoScreen("$url")
 }
 
 /** Адрес без схемы, например скопированный из строки браузера. */
@@ -76,19 +86,44 @@ private fun parseTarget(url: HttpUrl): GitLabTarget? {
     val rest = segments.drop(separator + 2)
     return when (segments.getOrNull(separator + 1)) {
         "merge_requests" -> {
-            val iid = rest.firstOrNull()?.toLongOrNull()?.takeIf { it > 0 } ?: return null
+            val iid = rest.firstOrNull()?.toId() ?: return null
             // GitLab открывает отдельный коммит MR на вкладке изменений.
             val sha = url.queryParameter("commit_id")?.takeIf(SHA::matches)
             if (sha != null) return GitLabTarget.Commit(project, sha)
             val tab = when (rest.getOrNull(1)) {
                 "diffs" -> MrTab.Changes
                 "commits" -> MrTab.Commits
+                "pipelines" -> MrTab.Pipelines
                 else -> MrTab.Overview
             }
             GitLabTarget.MergeRequest(project, iid, tab)
         }
         "commit" -> rest.firstOrNull()?.takeIf(SHA::matches)?.let { GitLabTarget.Commit(project, it) }
         "tree", "commits" -> rest.takeIf { it.isNotEmpty() }?.let { GitLabTarget.Ref(project, it.joinToString("/")) }
+        "branches" -> GitLabTarget.Project(project, ProjectTab.Branches)
+        "tags" -> if (rest.isEmpty()) {
+            GitLabTarget.Project(project, ProjectTab.Tags)
+        } else {
+            GitLabTarget.Ref(project, rest.joinToString("/"))
+        }
+        "compare" -> compareTarget(project, rest.joinToString("/"), url)
+        "pipelines" -> if (rest.isEmpty()) {
+            url.queryParameter("ref")?.takeIf { it.isNotBlank() }?.let { GitLabTarget.Ref(project, it, RefTab.Pipelines) }
+                ?: GitLabTarget.Project(project, ProjectTab.Pipelines)
+        } else {
+            rest.first().toId()?.let { GitLabTarget.Pipeline(project, it) }
+        }
+        "jobs" -> rest.firstOrNull()?.toId()?.let { GitLabTarget.Job(project, it) }
         else -> null
     }
 }
+
+/** Сравнение с форком и прямое сравнение через две точки приложение показало бы неверно. */
+private fun compareTarget(project: String, path: String, url: HttpUrl): GitLabTarget? {
+    val refs = path.split("...")
+    val plain = refs.size == 2 && refs.none { it.isBlank() || ".." in it || ':' in it }
+    if (!plain || "from_project_id" in url.queryParameterNames || url.queryParameter("straight") == "true") return null
+    return GitLabTarget.Compare(project, refs[0], refs[1])
+}
+
+private fun String.toId() = toLongOrNull()?.takeIf { it > 0 }

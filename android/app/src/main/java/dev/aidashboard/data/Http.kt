@@ -1,6 +1,7 @@
 package dev.aidashboard.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
@@ -15,12 +16,16 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okio.Buffer
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class ApiException(val code: Int, message: String) : IOException(message)
+
+/** Ответ получен, но показать его нельзя; сообщение уже понятно пользователю. */
+class DataException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 class Reply<T>(val data: T, val headers: Headers)
 
@@ -44,11 +49,44 @@ internal suspend fun <T> OkHttpClient.fetch(request: Request, type: Deserializat
             try {
                 Reply(HarnessJson.decodeFromString(type, text), it.headers)
             } catch (e: SerializationException) {
-                throw IOException("Сервер вернул неожиданный ответ", e)
+                throw DataException("Сервер вернул неожиданный ответ", e)
             }
         }
     }
 }
+
+/** Конец текста; [skipped] — сколько байт перед ним пропущено. */
+class Tail(val text: String, val skipped: Long)
+
+/** Держит в памяти только последние [limit] байт: лог CI может занимать десятки мегабайт. */
+internal suspend fun OkHttpClient.fetchTail(request: Request, limit: Long): Tail {
+    val response = newCall(request).await()
+    return withContext(Dispatchers.IO) {
+        response.use {
+            val source = it.body?.source() ?: return@use Tail("", 0)
+            if (!it.isSuccessful) throw ApiException(it.code, errorDetail(source.readUtf8()) ?: "HTTP ${it.code}")
+            val buffer = Buffer()
+            var skipped = 0L
+            while (source.read(buffer, CHUNK) != -1L) {
+                ensureActive()
+                val extra = buffer.size - limit
+                if (extra > 0) {
+                    buffer.skip(extra)
+                    skipped += extra
+                }
+            }
+            if (skipped > 0) {
+                // Начало оставшегося текста попадает в середину строки, а то и символа.
+                val partial = buffer.indexOf('\n'.code.toByte()) + 1
+                buffer.skip(partial)
+                skipped += partial
+            }
+            Tail(buffer.readUtf8(), skipped)
+        }
+    }
+}
+
+private const val CHUNK = 64L * 1024
 
 /** Harness сообщает об ошибке в detail, GitLab — в message, error_description или error. */
 private fun errorDetail(text: String): String? = try {

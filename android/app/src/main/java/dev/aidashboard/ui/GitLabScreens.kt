@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -42,13 +43,18 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aidashboard.BuildConfig
+import dev.aidashboard.data.GlBranch
 import dev.aidashboard.data.GlCommit
 import dev.aidashboard.data.GlMergeRequest
+import dev.aidashboard.data.GlPipeline
 import dev.aidashboard.data.GlProject
+import dev.aidashboard.data.GlTag
 import dev.aidashboard.data.MrFilter
+import dev.aidashboard.data.ProjectTab
 import dev.aidashboard.data.parseServerUrl
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -66,12 +72,12 @@ fun BackTopBar(title: String, onBack: () -> Unit, actions: @Composable () -> Uni
 }
 
 @Composable
-fun Chips(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+fun Chips(labels: List<String>, selected: Int, inset: Dp = 16.dp, onSelect: (Int) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = inset),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         labels.forEachIndexed { index, label ->
@@ -195,41 +201,59 @@ fun GitLabHomeScreen(
     }
 }
 
+private val PROJECT_TABS = listOf(
+    ProjectTab.MergeRequests to "Открытые MR",
+    ProjectTab.Branches to "Ветки",
+    ProjectTab.Commits to "Коммиты",
+    ProjectTab.Pipelines to "Пайплайны",
+    ProjectTab.Tags to "Теги",
+)
+
 @Composable
 fun ProjectScreen(
     viewModel: ProjectViewModel,
     title: String,
-    /** Открыть сразу список коммитов: экран вызван по ссылке на ветку. */
-    showCommits: Boolean,
+    initialTab: ProjectTab,
     onBack: () -> Unit,
     onOpenMr: (GlMergeRequest) -> Unit,
+    onOpenBranch: (GlBranch) -> Unit,
+    onOpenTag: (GlTag) -> Unit,
     onOpenCommit: (GlCommit) -> Unit,
+    onOpenPipeline: (GlPipeline) -> Unit,
 ) {
-    var tab by rememberSaveable { mutableStateOf(if (showCommits) 1 else 0) }
-    val ref by viewModel.ref.collectAsStateWithLifecycle()
+    var tab by rememberSaveable { mutableStateOf(initialTab) }
     Scaffold(
         topBar = {
             Column {
                 BackTopBar(title, onBack)
-                Chips(listOf("Открытые MR", "Коммиты"), tab) { tab = it }
+                Chips(PROJECT_TABS.map { it.second }, PROJECT_TABS.indexOfFirst { it.first == tab }) {
+                    tab = PROJECT_TABS[it].first
+                }
             }
         },
     ) { padding ->
-        if (tab == 0) {
-            MrList(viewModel.mergeRequests, padding, onOpenMr)
-        } else {
-            PagedList(
+        when (tab) {
+            ProjectTab.MergeRequests -> MrList(viewModel.mergeRequests, padding, onOpenMr)
+            ProjectTab.Branches -> BranchList(viewModel.branches, padding, onOpenBranch)
+            ProjectTab.Commits -> PagedList(
                 loader = viewModel.commits,
                 padding = padding,
                 empty = "Коммитов нет",
-                header = { ref?.let { name -> item(key = "ref") { Muted("Ветка или тег: $name") } } },
+                header = { item(key = "ref") { Muted("История основной ветки") } },
             ) { commitItems(it, onOpenCommit) }
+            ProjectTab.Pipelines -> ProjectPipelines(viewModel.pipelines, padding, onOpenPipeline)
+            ProjectTab.Tags -> TagList(viewModel.tags, padding, onOpenTag)
         }
     }
 }
 
 @Composable
-fun CommitScreen(viewModel: CommitViewModel, title: String, onBack: () -> Unit) {
+fun CommitScreen(
+    viewModel: CommitViewModel,
+    title: String,
+    onBack: () -> Unit,
+    onOpenPipeline: (GlPipeline) -> Unit,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val webUrl = state.data?.webUrl?.takeIf { it.startsWith("https://") }
     DiffHost(viewModel.diffs, webUrl) { onOpen ->
@@ -242,7 +266,7 @@ fun CommitScreen(viewModel: CommitViewModel, title: String, onBack: () -> Unit) 
                 onOpen = onOpen,
                 header = {
                     state.error?.let { item(key = "commit-error") { Text(it, color = Tone.Red.color()) } }
-                    state.data?.let { commit -> item(key = "commit") { CommitHeader(commit) } }
+                    state.data?.let { commit -> item(key = "commit") { CommitHeader(commit, onOpenPipeline) } }
                 },
             )
         }
@@ -250,50 +274,63 @@ fun CommitScreen(viewModel: CommitViewModel, title: String, onBack: () -> Unit) 
 }
 
 @Composable
-private fun CommitHeader(commit: GlCommit) {
+private fun CommitHeader(commit: GlCommit, onOpenPipeline: (GlPipeline) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(commit.title, style = MaterialTheme.typography.titleLarge)
-        Muted("${commit.authorName} · ${formatDate(commit.authoredDate)} · ${commit.shortId}")
+        Muted("${commit.authorName} · ${formatDate(commit.authoredDate)}")
+        SelectionContainer { Muted(commit.id) }
         val body = commit.message.trim().removePrefix(commit.title).trim()
         if (body.isNotEmpty()) Text(body, style = MaterialTheme.typography.bodyMedium)
+        commit.lastPipeline?.let { pipeline -> PipelineCard(pipeline) { onOpenPipeline(pipeline) } }
     }
 }
 
 @Composable
 private fun MrList(loader: PagedLoader<GlMergeRequest>, padding: PaddingValues, onOpen: (GlMergeRequest) -> Unit) {
-    PagedList(loader, padding, empty = "Открытых MR нет") { mrs ->
-        items(mrs, key = { it.id }) { mr ->
-            ListCard(onClick = { onOpen(mr) }) {
-                Text(
-                    mr.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                mr.mergeStatus?.let { mergeStatus(it) }?.let { (label, tone) -> Badge(label, tone) }
-                Muted(mr.references?.full?.ifBlank { null } ?: "!${mr.iid}")
-                Muted("${mr.author?.name ?: "—"} · ${formatDate(mr.updatedAt)}")
-            }
+    PagedList(loader, padding, empty = "Открытых MR нет") { mrItems(it, onOpen) }
+}
+
+fun LazyListScope.mrItems(mrs: List<GlMergeRequest>, onOpen: (GlMergeRequest) -> Unit) {
+    items(mrs, key = { it.id }) { mr ->
+        ListCard(onClick = { onOpen(mr) }) {
+            Text(
+                mr.title,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            mr.mergeStatus?.let { mergeStatus(it) }?.let { (label, tone) -> Badge(label, tone) }
+            Muted(mr.references?.full?.ifBlank { null } ?: "!${mr.iid}")
+            Muted("${mr.author?.name ?: "—"} · ${formatDate(mr.updatedAt)}")
         }
     }
 }
 
 fun LazyListScope.commitItems(commits: List<GlCommit>, onOpen: (GlCommit) -> Unit) {
     items(commits, key = { it.id }) { commit ->
-        ListCard(onClick = { onOpen(commit) }) {
-            Text(commit.title, style = MaterialTheme.typography.titleSmall)
-            Muted("${commit.authorName} · ${formatDate(commit.authoredDate)} · ${commit.shortId}")
-        }
+        CommitCard(commit) { onOpen(commit) }
     }
 }
 
 @Composable
-fun ListCard(onClick: () -> Unit, content: @Composable () -> Unit) {
+fun CommitCard(commit: GlCommit, onClick: () -> Unit) {
+    ListCard(onClick) {
+        Text(commit.title, style = MaterialTheme.typography.titleSmall)
+        Muted("${commit.authorName} · ${formatDate(commit.authoredDate)} · ${commit.short()}")
+    }
+}
+
+@Composable
+fun SectionTitle(text: String) = Text(text, style = MaterialTheme.typography.titleMedium)
+
+/** Без [onClick] карточка только показывает данные. */
+@Composable
+fun ListCard(onClick: (() -> Unit)?, content: @Composable () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clip(CardDefaults.shape)
-            .clickable(onClick = onClick),
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
